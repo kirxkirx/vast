@@ -2129,6 +2129,20 @@ echo -n "Missing optional catalog degradation test: " >> vast_test_report.txt
 # call much further down - after this test had already run against a dangling
 # vsx.dat symlink and failed with CATALOGMISSING_VSX_FULLRADIUS_STILL_FOUND.
 # Download the catalog now if it is not there yet.
+#
+# 'lib/update_offline_catalogs.sh all' also installs Tycho-2 when it is missing,
+# and on a fresh runner that is ~170 MB from the Tycho-2 mirrors. Pre-seed
+# ../tycho2 from the test data first (GitHub release first, as for all test data),
+# so that the update script only has to symlink it: CI then does not depend on
+# the Tycho-2 mirrors (an unreachable scan.sai.msu.ru made Alpine run 46248378954
+# spend 4.5 hours here) and does not load tau.kirx.net with the catalog on every
+# run. The Tycho-2 block much further down does the same and finds ../tycho2 ready.
+if [ ! -f lib/catalogs/tycho2/tyc2.dat.00 ] && [ ! -s ../tycho2/tyc2.dat.19 ];then
+ TYCHO2_PRESEED_VASTDIR="$PWD"
+ cd .. || exit 1
+ download_test_data_file tycho2.tar.bz2 "http://tau.kirx.net/vast_test_data/tycho2.tar.bz2" "http://scan.sai.msu.ru/~kirx/pub/tycho2.tar.bz2" && tar -xjf tycho2.tar.bz2 && rm -f tycho2.tar.bz2
+ cd "$TYCHO2_PRESEED_VASTDIR" || exit 1
+fi
 if [ ! -s lib/catalogs/vsx.dat ];then
  lib/update_offline_catalogs.sh all &> update_offline_catalogs.out
  if [ ! -s lib/catalogs/vsx.dat ];then
@@ -37421,9 +37435,9 @@ df -h >> vast_test_incremental_list_of_failed_test_codes.txt
 
 
 ####################################################
-#### Gaia DR2 clients test (ESA TAP vs VizieR)
+#### Gaia DR2 clients test (ESA TAP and GAVO TAP vs VizieR)
 ####################################################
-# This test requires network access to ESA TAP and VizieR services,
+# This test requires network access to the ESA TAP, VizieR and GAVO TAP services,
 # run only in GitHub Actions where connectivity is reliable.
 if [ "$GITHUB_ACTIONS" == "true" ];then
 # Test only if curl and the test script are available
@@ -37432,7 +37446,7 @@ if [ $? -eq 0 ] && [ -x util/examples/test_gaia_dr2_clients.sh ];then
  THIS_TEST_START_UNIXSEC=$(date +%s)
  TEST_PASSED=1
  # Run the test
- echo "Performing Gaia DR2 clients test (ESA TAP vs VizieR) "
+ echo "Performing Gaia DR2 clients test (ESA TAP and GAVO TAP vs VizieR) "
  echo -n "Gaia DR2 clients test: " >> vast_test_report.txt
 
  GAIA_DR2_CLIENTS_TEST_OUTPUT=$(util/examples/test_gaia_dr2_clients.sh 2>&1)
@@ -37441,22 +37455,52 @@ if [ $? -eq 0 ] && [ -x util/examples/test_gaia_dr2_clients.sh ];then
  # Save full output to a log file for artifacts
  echo "$GAIA_DR2_CLIENTS_TEST_OUTPUT" > gaia_dr2_test_output.log
 
- # Exit code 3 (ESA TAP) or 4 (VizieR): the remote service gave no query result - no reply
- # in time, an HTTP error or a non-table reply. That is an outage of the service, reported
- # under its own code; any other non-zero exit code means the client failed or a service
- # replied with the wrong number of sources, which points at the client.
+ # The test prints a 'GAIA_DR2_SERVICE_UNAVAILABLE ESA', '... VIZIER' or '... GAVO' line for
+ # each remote service that gave no query result - no reply in time, an HTTP error or a
+ # non-table reply. That is an outage of the service, reported under its own code. Exit codes
+ # 3, 4 and 5 mean that every failure was such an outage (3: ESA TAP among them, 4: VizieR,
+ # 5: GAVO TAP alone); without these lines the exit code names the service. Any other non-zero
+ # exit code means the client failed, a service replied with the wrong number of sources or
+ # ESA and GAVO listed different sources, which points at the client: GAIADR2CLIENTS001.
  GAIA_DR2_SERVICE_UNAVAILABLE=""
- if [ $GAIA_TEST_EXIT_CODE -eq 3 ];then
+ GAIA_DR2_CLIENTS_FAILED=0
+ if [ $GAIA_TEST_EXIT_CODE -ne 0 ];then
   TEST_PASSED=0
-  GAIA_DR2_SERVICE_UNAVAILABLE="ESA TAP"
-  FAILED_TEST_CODES="$FAILED_TEST_CODES GAIADR2CLIENTS_ESA_UNAVAILABLE"
- elif [ $GAIA_TEST_EXIT_CODE -eq 4 ];then
-  TEST_PASSED=0
-  GAIA_DR2_SERVICE_UNAVAILABLE="VizieR"
-  FAILED_TEST_CODES="$FAILED_TEST_CODES GAIADR2CLIENTS_VIZIER_UNAVAILABLE"
- elif [ $GAIA_TEST_EXIT_CODE -ne 0 ];then
-  TEST_PASSED=0
-  FAILED_TEST_CODES="$FAILED_TEST_CODES GAIADR2CLIENTS001"
+  if echo "$GAIA_DR2_CLIENTS_TEST_OUTPUT" | grep -q '^GAIA_DR2_SERVICE_UNAVAILABLE ESA$' ;then
+   GAIA_DR2_SERVICE_UNAVAILABLE="ESA TAP"
+   FAILED_TEST_CODES="$FAILED_TEST_CODES GAIADR2CLIENTS_ESA_UNAVAILABLE"
+  fi
+  if echo "$GAIA_DR2_CLIENTS_TEST_OUTPUT" | grep -q '^GAIA_DR2_SERVICE_UNAVAILABLE VIZIER$' ;then
+   if [ -n "$GAIA_DR2_SERVICE_UNAVAILABLE" ];then
+    GAIA_DR2_SERVICE_UNAVAILABLE="$GAIA_DR2_SERVICE_UNAVAILABLE, "
+   fi
+   GAIA_DR2_SERVICE_UNAVAILABLE="${GAIA_DR2_SERVICE_UNAVAILABLE}VizieR"
+   FAILED_TEST_CODES="$FAILED_TEST_CODES GAIADR2CLIENTS_VIZIER_UNAVAILABLE"
+  fi
+  if echo "$GAIA_DR2_CLIENTS_TEST_OUTPUT" | grep -q '^GAIA_DR2_SERVICE_UNAVAILABLE GAVO$' ;then
+   if [ -n "$GAIA_DR2_SERVICE_UNAVAILABLE" ];then
+    GAIA_DR2_SERVICE_UNAVAILABLE="$GAIA_DR2_SERVICE_UNAVAILABLE, "
+   fi
+   GAIA_DR2_SERVICE_UNAVAILABLE="${GAIA_DR2_SERVICE_UNAVAILABLE}GAVO TAP"
+   FAILED_TEST_CODES="$FAILED_TEST_CODES GAIADR2CLIENTS_GAVO_UNAVAILABLE"
+  fi
+  if [ $GAIA_TEST_EXIT_CODE -eq 3 ] || [ $GAIA_TEST_EXIT_CODE -eq 4 ] || [ $GAIA_TEST_EXIT_CODE -eq 5 ];then
+   if [ -z "$GAIA_DR2_SERVICE_UNAVAILABLE" ];then
+    if [ $GAIA_TEST_EXIT_CODE -eq 3 ];then
+     GAIA_DR2_SERVICE_UNAVAILABLE="ESA TAP"
+     FAILED_TEST_CODES="$FAILED_TEST_CODES GAIADR2CLIENTS_ESA_UNAVAILABLE"
+    elif [ $GAIA_TEST_EXIT_CODE -eq 4 ];then
+     GAIA_DR2_SERVICE_UNAVAILABLE="VizieR"
+     FAILED_TEST_CODES="$FAILED_TEST_CODES GAIADR2CLIENTS_VIZIER_UNAVAILABLE"
+    else
+     GAIA_DR2_SERVICE_UNAVAILABLE="GAVO TAP"
+     FAILED_TEST_CODES="$FAILED_TEST_CODES GAIADR2CLIENTS_GAVO_UNAVAILABLE"
+    fi
+   fi
+  else
+   GAIA_DR2_CLIENTS_FAILED=1
+   FAILED_TEST_CODES="$FAILED_TEST_CODES GAIADR2CLIENTS001"
+  fi
  fi
 
  if [ $TEST_PASSED -ne 1 ];then
@@ -37475,8 +37519,12 @@ if [ $? -eq 0 ] && [ -x util/examples/test_gaia_dr2_clients.sh ];then
   echo "Network connectivity check:"
   echo "  ESA TAP availability (VOSI; it may say true while queries hang):"
   curl -s --max-time 10 "https://gea.esac.esa.int/tap-server/tap/availability" 2>&1 | grep -oE '<available>[a-z]*</available>|<note>[^<]*</note>' | sed 's/^/    /'
+  # The size of the reply tells the table of one row (under 100 bytes) from a web page sent with
+  # HTTP status 200, like ESA's 1.5 MB 'preparations for DR4' page from 2026-11-25
   echo "  ESA TAP minimal query (SELECT TOP 1 source_id FROM gaiadr2.gaia_source):"
-  curl -s --max-time 30 -o /dev/null -w '    HTTP status %{http_code}, %{time_total} s\n' "https://gea.esac.esa.int/tap-server/tap/sync" -d "REQUEST=doQuery" -d "LANG=ADQL" -d "FORMAT=csv" --data-urlencode "QUERY=SELECT TOP 1 source_id FROM gaiadr2.gaia_source"
+  curl -s --max-time 30 -o /dev/null -w '    HTTP status %{http_code}, %{size_download} bytes, %{time_total} s\n' "https://gea.esac.esa.int/tap-server/tap/sync" -d "REQUEST=doQuery" -d "LANG=ADQL" -d "FORMAT=csv" --data-urlencode "QUERY=SELECT TOP 1 source_id FROM gaiadr2.gaia_source"
+  echo "  GAVO TAP minimal query (SELECT TOP 1 source_id FROM gaia.dr2light):"
+  curl -s --max-time 30 -o /dev/null -w '    HTTP status %{http_code}, %{size_download} bytes, %{time_total} s\n' "https://dc.g-vo.org/tap/sync" -d "REQUEST=doQuery" -d "LANG=ADQL" -d "FORMAT=csv" --data-urlencode "QUERY=SELECT TOP 1 source_id FROM gaia.dr2light"
   echo ""
   echo "Test output:"
   echo "------------------------------------------------------------------------"
@@ -37494,7 +37542,8 @@ if [ $? -eq 0 ] && [ -x util/examples/test_gaia_dr2_clients.sh ];then
  if [ $TEST_PASSED -eq 1 ];then
   echo -e "\n\033[01;34mGaia DR2 clients test \033[01;32mPASSED\033[00m ($THIS_TEST_TIME_MIN_STR)"
   echo "PASSED ($THIS_TEST_TIME_MIN_STR)" >> vast_test_report.txt
- elif [ -n "$GAIA_DR2_SERVICE_UNAVAILABLE" ];then
+ elif [ $GAIA_DR2_CLIENTS_FAILED -eq 0 ] && [ -n "$GAIA_DR2_SERVICE_UNAVAILABLE" ];then
+  # Only outages of the services: no client failure to report
   echo -e "\n\033[01;34mGaia DR2 clients test \033[01;33m$GAIA_DR2_SERVICE_UNAVAILABLE UNAVAILABLE\033[00m ($THIS_TEST_TIME_MIN_STR)"
   echo "$GAIA_DR2_SERVICE_UNAVAILABLE UNAVAILABLE ($THIS_TEST_TIME_MIN_STR)" >> vast_test_report.txt
  else
@@ -38055,13 +38104,15 @@ if [ "$FAILED_TEST_CODES" != "NONE" ];then
  FAILED_TEST_CODES="${FAILED_TEST_CODES// NOT_PERFORMED_PHOTCATAGREE_nodata/}"
  FAILED_TEST_CODES="${FAILED_TEST_CODES// NOT_PERFORMED_PHOTCATAGREE_noapass/}"
  FAILED_TEST_CODES="${FAILED_TEST_CODES// NOT_PERFORMED_PHOTCATAGREE_nogaia/}"
- # Gaia DR2 clients test depends on two external services (ESA TAP + VizieR): an outage of
- # either is reported under its own code and does not fail the run. GAIADR2CLIENTS001 (the
- # client failed or a service replied with the wrong number of sources) does fail it.
+ # Gaia DR2 clients test depends on three external services (ESA TAP, VizieR and GAVO TAP): an
+ # outage of any of them is reported under its own code and does not fail the run.
+ # GAIADR2CLIENTS001 (the client failed, a service replied with the wrong number of sources or
+ # ESA and GAVO listed different sources) does fail it.
  FAILED_TEST_CODES="${FAILED_TEST_CODES// GAIADR2CLIENTS_ESA_UNAVAILABLE/}"
  FAILED_TEST_CODES="${FAILED_TEST_CODES// GAIADR2CLIENTS_VIZIER_UNAVAILABLE/}"
- # The real-sky part of the UV Ceti check test asks the same two services on a machine
- # without the local copy of the Gaia DR3 nearby stars; the same rule
+ FAILED_TEST_CODES="${FAILED_TEST_CODES// GAIADR2CLIENTS_GAVO_UNAVAILABLE/}"
+ # The real-sky part of the UV Ceti check test asks two of them (ESA TAP and VizieR) on a
+ # machine without the local copy of the Gaia DR3 nearby stars; the same rule
  FAILED_TEST_CODES="${FAILED_TEST_CODES// UVCETI_ESA_UNAVAILABLE/}"
  FAILED_TEST_CODES="${FAILED_TEST_CODES// UVCETI_VIZIER_UNAVAILABLE/}"
  # vizquery test uses an automatic retry on a missing '#END#' marker; the

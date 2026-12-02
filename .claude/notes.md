@@ -2328,3 +2328,57 @@ Checking:
   answers the same sim-coo query.
 - TNS, in the same link block, works, but once answered "No results found" for the SN 2023ixf
   position that the same URL found later: a failed search and an empty one look the same.
+
+## GAVO as the last Gaia DR2 source; catalog-mirror limits; the 4.5-hour Alpine hang (2026-12-02)
+- From 2026-11-25 the ESA archive answered every TAP query with a 1.5 MB "preparations for
+  DR4" web page (HTTP 200) while CDS was down, so the known-star check found no star and kept
+  every candidate. lib/gaia_dr2_cone_search.sh -service=gavo asks GAVO gaia.dr2light
+  (https://dc.g-vo.org/tap/sync); query_gaia_dr2 in report_transient.sh asks it last (local
+  copy, ESA, VizieR, GAVO; 30 s limit; GAIA_DR2_GAVO_FALLBACK=no switches it off, and must be
+  exported to reach report_transient.sh).
+- GAVO vs ESA vs the local copy (506 check-shaped cones, 2026-12-01): identical source_id sets
+  and keep/reject decisions. Differences that do not matter to the check: no
+  phot_variable_flag (the client prints NOT_AVAILABLE, no decision reads it), magnitudes are
+  float, not double, and the local copy omits stars within 0.0005 mag of a G limit and holds
+  only G < 19.0. Timing: median 2.4 s, max 5.7 s over 1082 queries; one cold start took 98 s.
+  Only tested from hawkeye, not from GitHub runners.
+- GAVO (DaCHS) answers EVERY query it cannot run (ADQL syntax error, unknown table or column)
+  with HTTP 500 and a DALI error VOTable. The client tells those apart ("Could not parse your
+  query", "Could not locate table", "No such field known", "... does not exist", "invalid
+  input syntax" -> exit 1, client problem) from real outages (other 5xx -> exit 2). Without
+  this a broken query looked like an outage and the clients test passed with GAVO broken.
+- curl --max-filesize 1000000 stops ESA's maintenance page in about 0.6 s with exit 63 (only
+  when the reply has a Content-Length; GAVO uses chunked transfer). Other ESA callers
+  (util/transients/check_nearby_red_dwarf.sh, util/search_databases_with_vizquery.sh) still
+  download the whole page on every request.
+- UCAC5 as a Gaia substitute was rejected: on Sgr-04 it rejects 32 of 250 candidates (218, still
+  over the 180 limit; GAVO leaves 132), because UCAC5 lacks most bright red variables. The
+  search_ucac5.py CGI on scan/tau returns nothing for a single uploaded position (it seems to
+  search the bounding box of the uploaded list, degenerate for one point), returns at most one
+  star per position (not necessarily the nearest) and filters on f.mag. UCAC5 zone files are
+  only on scan.sai.msu.ru/~kirx/data/ucac5.
+- Alpine run 46248378954 lost 278.9 min in the missing-optional-catalog test: its
+  'lib/update_offline_catalogs.sh all' downloads every missing catalog (~1.1 GB on a fresh
+  runner; Tycho-2 and the BSC install on every call). scan.sai.msu.ru answered ping but not TCP,
+  and the Tycho-2 downloader had no --connect-timeout and --retry 5: 6 x ~134 s (the kernel's
+  connect timeout; curl --retry treats exit 28 as transient) per file, 20 files. Now: 10 s
+  connect timeout, 1000 B/s stall limit, 600 s per file, --retry 2, and a mirror that fails
+  any file is not asked for the rest (a trickling scan, 200-2500 B/s measured 2026-12-01, cost
+  up to an hour per file without failing outright). Mirror order by country: tau first outside
+  RU. All catalog downloads now use --speed-limit 1000 (was 100). test_vast.sh pre-seeds
+  ../tycho2 from the test data (GitHub release first) before that test, so CI does not
+  download Tycho-2 from the mirrors at all. util/identify.sh got --connect-timeout 10 (4
+  uploads x 135 s in the same run).
+- Mirror contents (2026-12-01): unpacked Tycho-2 is byte-identical on scan, tau and the GitHub
+  release tycho2.tar.bz2, but the .gz files differ (tau: CDS originals; scan: a 2019 gzip -9
+  recompression), so a partial .gz can only be resumed from the mirror it came from. The
+  vast_catalogs mirror is kirx.net/~kirx/vast_catalogs (same IP as tau.kirx.net, which itself
+  only serves /vast_catalogs/gaia_dr2 and /vast_test_data). vsx.dat.gz and the BSC are
+  identical on kirx.net and scan; asassnv.csv and astorb.dat.gz differ (scan's astorb was
+  69 days old). ObsCodes.html was only on scan, dated 2025-11-24; the chain is now
+  LOCAL_SERVER, ALTERNATIVE_SERVER, then the MPC (a 404 page is rejected by the 50 kB floor).
+  The Gaia DR2 copy has 1801 files (catalog_info.txt, z001-z900 and their .idx) and the same
+  MD5SUM.txt on tau and scan.
+- Do not run shellcheck on the whole util/examples/test_vast.sh (it grew past 12 GB RSS on
+  hawkeye) or util/transients/transient_factory_test31.sh (over 3 GB): use bash -n on the
+  file and shellcheck an extract of the edited lines, under ulimit -v.

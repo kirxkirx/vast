@@ -19,43 +19,75 @@ export LANGUAGE LC_ALL
 function download_tycho2_from_scan {
  # Download the Tycho-2 catalog files. The file set is fixed (a frozen
  # catalog), so no directory listing is needed: the known file names are
- # tried against a chain of mirrors (same logic as in
- # lib/update_offline_catalogs.sh). A file that is already present and
- # passes the gzip integrity test is never re-downloaded; a failed transfer
- # keeps its partial file so '--continue-at -' resumes it from the next
- # mirror, while a complete-but-corrupt file is discarded for a clean
- # re-download. cdsarc.u-strasbg.fr redirects to cdsarc.cds.unistra.fr,
+ # tried against a chain of mirrors - the same logic, mirror order and
+ # connection limits as get_tycho2_from_scan_with_curl() in
+ # lib/update_offline_catalogs.sh, which explains them. In short: a file
+ # that is already present and passes the gzip integrity test is never
+ # re-downloaded; the mirrors serve differently compressed copies, so a
+ # partial file is completed only from the mirror it came from and is
+ # discarded before the next mirror is asked; and a mirror that fails a
+ # file (no connection, a stall, a trickle or the 600 s per-file limit) is
+ # not asked for the remaining files.
+ # cdsarc.u-strasbg.fr redirects to cdsarc.cds.unistra.fr,
  # so the latter is used directly as the authoritative upstream fallback.
  local mirror_base_url
+ local tycho2_mirrors
+ local country_code="$VAST_COUNTRY_CODE"
+ local mirror_number=0
+ local mirror_failed
  local item
  local n_missing
+ local curl_exit_code
  local tycho2_gz_files="tyc2.dat.00.gz tyc2.dat.01.gz tyc2.dat.02.gz tyc2.dat.03.gz tyc2.dat.04.gz tyc2.dat.05.gz tyc2.dat.06.gz tyc2.dat.07.gz tyc2.dat.08.gz tyc2.dat.09.gz tyc2.dat.10.gz tyc2.dat.11.gz tyc2.dat.12.gz tyc2.dat.13.gz tyc2.dat.14.gz tyc2.dat.15.gz tyc2.dat.16.gz tyc2.dat.17.gz tyc2.dat.18.gz tyc2.dat.19.gz"
+ if [ -z "$country_code" ] && [ -x "$VASTDIR/lib/get_country_code.sh" ];then
+  country_code=$("$VASTDIR/lib/get_country_code.sh")
+ fi
+ if [ -z "$country_code" ] || [ "$country_code" = "RU" ];then
+  tycho2_mirrors="http://scan.sai.msu.ru/~kirx/data/tycho2/ http://tau.kirx.net/vast_test_data/tycho2/ https://cdsarc.cds.unistra.fr/ftp/I/259/"
+ else
+  tycho2_mirrors="http://tau.kirx.net/vast_test_data/tycho2/ http://scan.sai.msu.ru/~kirx/data/tycho2/ https://cdsarc.cds.unistra.fr/ftp/I/259/"
+ fi
  if command -v curl >/dev/null 2>&1 ;then
-  for mirror_base_url in "http://scan.sai.msu.ru/~kirx/data/tycho2/" "http://tau.kirx.net/vast_test_data/tycho2/" "https://cdsarc.cds.unistra.fr/ftp/I/259/" ;do
+  for mirror_base_url in $tycho2_mirrors ;do
+   mirror_number=$((mirror_number+1))
    echo "Trying Tycho-2 mirror $mirror_base_url" >&2
    # ReadMe is kept for provenance, but its absence is not fatal
    if [ ! -s ReadMe ];then
-    curl $VAST_CURL_PROXY --silent --max-time 60 --insecure -o ReadMe "${mirror_base_url}ReadMe" 2>/dev/null
+    curl $VAST_CURL_PROXY --silent --fail --connect-timeout 10 --max-time 60 --insecure -o ReadMe "${mirror_base_url}ReadMe" 2>/dev/null
    fi
    n_missing=0
+   mirror_failed=0
    for item in $tycho2_gz_files ;do
     # keep a complete, integrity-checked file from a previous mirror or run
     if [ -s "$item" ] && gzip -t "$item" 2>/dev/null ;then
      continue
     fi
+    n_missing=$((n_missing+1))
+    if [ $mirror_failed -eq 1 ];then
+     continue
+    fi
+    # a partial file left by the previous mirror cannot be completed here
+    if [ $mirror_number -gt 1 ];then
+     rm -f "$item"
+    fi
     echo "Downloading: $item" >&2
-    curl $VAST_CURL_PROXY --silent --show-error --max-time 600 \
-         --insecure --continue-at - --retry 5 --retry-delay 2 \
+    curl $VAST_CURL_PROXY --silent --show-error --fail --connect-timeout 10 --speed-limit 1000 --speed-time 30 --max-time 600 \
+         --insecure --continue-at - --retry 2 --retry-delay 5 \
          -o "$item" "${mirror_base_url}${item}"
-    if [ $? -eq 0 ];then
+    curl_exit_code=$?
+    if [ $curl_exit_code -eq 0 ];then
      if gzip -t "$item" 2>/dev/null ;then
+      n_missing=$((n_missing-1))
       continue
      fi
      echo "Warning: $item fails the gzip integrity test - discarding it" >&2
      rm -f "$item"
+     continue
     fi
-    # transfer failed: keep the partial file for resuming from the next mirror
-    n_missing=$((n_missing+1))
+    # transfer failed: the remaining files go to the next mirror, and a
+    # partial file stays for the next run (see above)
+    echo "Warning: $mirror_base_url failed on $item (curl exit code $curl_exit_code) - not asking this mirror for the remaining files" >&2
+    mirror_failed=1
    done
    if [ "$n_missing" -eq 0 ];then
     echo "All Tycho-2 files downloaded successfully" >&2
@@ -66,7 +98,11 @@ function download_tycho2_from_scan {
   echo "curl-based download incomplete, falling back to wget" >&2
  fi
  if command -v wget >/dev/null 2>&1 ;then
-  wget -nH --cut-dirs=4 --no-parent -r -l0 -c -A 'ReadMe,*.gz,robots.txt' "http://scan.sai.msu.ru/~kirx/data/tycho2/"
+  # --timeout and --tries: by default wget makes 20 tries, each waiting for the
+  # kernel's TCP connect timeout (~130 s) when the server drops the connections
+  # and up to 900 s when it accepts them but sends nothing; with these options a
+  # dropped connection costs ~90 s in all
+  wget --timeout=30 --tries=3 -nH --cut-dirs=4 --no-parent -r -l0 -c -A 'ReadMe,*.gz,robots.txt' "http://scan.sai.msu.ru/~kirx/data/tycho2/"
   return $?
  fi
  echo "ERROR: neither curl nor wget is available to download Tycho-2" >&2

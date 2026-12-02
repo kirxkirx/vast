@@ -831,8 +831,13 @@ function setup_remote_astrometry {
   # note that this is ALSO acomplished by the timeout command before curl
   # AND at the server side
   #CURL="$CURL --max-time 299 "
+  # --connect-timeout 10, as for the UCAC5 queries to the same servers: the
+  # reachability test above can pass for a server whose web port drops every
+  # connection (it answered ping), and then each upload waited for the kernel's
+  # TCP connect timeout (~135 s, seen on 2026-11-29 with scan.sai.msu.ru from a
+  # GitHub Actions runner) before the next plate-solve server was tried.
   # Needed for POST queries to work with cURL
-  CURL="$CURL $VAST_CURL_PROXY --max-time 299 -H 'Expect:'"
+  CURL="$CURL $VAST_CURL_PROXY --connect-timeout 10 --max-time 299 -H 'Expect:'"
  fi 
 
  return 0

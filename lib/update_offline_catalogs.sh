@@ -12,7 +12,13 @@ CATALOG_DOWNLOAD_TIMEOUT_SEC=3600
 # previous attempt instead of starting from zero - on an unstable connection
 # a large transfer (astorb.dat.gz is >100 MB) then completes incrementally
 # across the attempts even when no single attempt can pull the whole file.
+# An attempt that delivers nothing at all ends the attempts on that source at
+# once and the next source is tried (see attempt_download_with_resume()).
 # Both values are env-overridable for hosts with especially flaky links.
+# Every download gives up on a transfer slower than 1000 bytes/s for 30 s
+# (--speed-limit 1000 --speed-time 30). The floor used to be 100 bytes/s, at which
+# a 370 MB catalog would take six weeks: a source that trickles that slowly is as
+# good as down, and the next source should be asked instead.
 : "${CATALOG_DOWNLOAD_ATTEMPTS:=3}"
 : "${CATALOG_DOWNLOAD_RETRY_DELAY_SEC:=60}"
 
@@ -348,6 +354,7 @@ note_catalog_update_failure() {
 attempt_download_with_resume() {
  DOWNLOAD_ATTEMPT_COUNTER=1
  while true ;do
+  DOWNLOAD_SIZE_BEFORE_ATTEMPT=$(get_file_size_in_bytes "$2")
   $1
   DOWNLOAD_EXIT_CODE=$?
   if [ $DOWNLOAD_EXIT_CODE -eq 0 ];then
@@ -365,6 +372,18 @@ attempt_download_with_resume() {
    esac
   else
    echo "WARNING: download attempt $DOWNLOAD_ATTEMPT_COUNTER of $CATALOG_DOWNLOAD_ATTEMPTS failed with curl exit code $DOWNLOAD_EXIT_CODE" >&2
+   # The attempts are for a transfer that breaks off half-way: the next one
+   # resumes it. An attempt that did not add a single byte - the source cannot
+   # be resolved or connected to, or it stalls before sending anything, and that
+   # after curl's own retry - means the source is down, and asking it again a
+   # minute later only holds up the next source. When scan.sai.msu.ru dropped
+   # every connection from a GitHub Actions runner on 2026-11-29, each catalog
+   # that tried it first lost 4.7 minutes here before its fallback was tried.
+   DOWNLOAD_SIZE_AFTER_ATTEMPT=$(get_file_size_in_bytes "$2")
+   if [ "$DOWNLOAD_SIZE_AFTER_ATTEMPT" = "$DOWNLOAD_SIZE_BEFORE_ATTEMPT" ];then
+    echo "WARNING: the source delivered nothing - not retrying it, the next source is tried instead" >&2
+    return 1
+   fi
   fi
   if [ "$DOWNLOAD_ATTEMPT_COUNTER" -ge "$CATALOG_DOWNLOAD_ATTEMPTS" ];then
    return 1
@@ -525,46 +544,95 @@ fi
 # is needed - the file names are hardcoded and tried against a chain of
 # mirrors. A file that is already present and passes the gzip integrity
 # test is never re-downloaded, so an interrupted run resumes where it
-# stopped, possibly from the next mirror ('--continue-at -' extends partial
-# files; a resume stitched across two different gzip copies of the same
-# file fails the integrity test, is discarded and re-downloaded clean).
+# stopped ('--continue-at -' also completes a partial file left by a run
+# that was killed mid-transfer).
+#
+# The mirrors hold the same catalog but not the same .gz files: the unpacked
+# tyc2.dat.NN files and ReadMe of scan.sai.msu.ru and tau.kirx.net are
+# byte-identical (all 21 compared on 2026-12-01), but tau.kirx.net serves the
+# original CDS archives and scan.sai.msu.ru a 2019 recompression that is ~1.6%
+# smaller. A partial file can therefore be completed only by the mirror it came
+# from - completing it from the other one stitches two different gzip streams
+# into a file that fails the integrity test - so a partial file is discarded
+# before the file is requested from the next mirror.
+#
+# A mirror that cannot be reached must cost seconds, not hours. Each request
+# gives up after 10 s without a connection and on a transfer slower than
+# 1000 bytes/s for 30 s, a file may take at most 600 s (a Tycho-2 file is
+# 8-9 MB, so that is ~14 kB/s on average), curl tries each file at most three
+# times, and a mirror that fails a file is not asked for the remaining files -
+# they go to the next mirror at once. A mirror that trickles data (scan.sai.msu.ru
+# was measured at 200-2500 bytes/s on 2026-12-01) would otherwise cost up to an
+# hour per file without ever failing outright. Without these limits a GitHub
+# Actions runner that could not open TCP connections to scan.sai.msu.ru on
+# 2026-11-29 waited for the kernel's TCP connect timeout (~134 s) six times for
+# each of the 20 files (curl --retry counts a connect timeout as transient):
+# 4.5 hours, before tau.kirx.net, which was reachable all along, was asked.
+#
+# The mirror order follows the country code, as for the other catalogs:
+# scan.sai.msu.ru first in Russia and when the country is not known,
+# tau.kirx.net first everywhere else.
 get_tycho2_from_scan_with_curl() {
     local mirror_base_url
+    local tycho2_mirrors
+    local mirror_number=0
+    local mirror_failed
     local item
     local n_missing
-    local max_retries=5
-    local retry_delay=2
+    local curl_exit_code
     local tycho2_gz_files="tyc2.dat.00.gz tyc2.dat.01.gz tyc2.dat.02.gz tyc2.dat.03.gz tyc2.dat.04.gz tyc2.dat.05.gz tyc2.dat.06.gz tyc2.dat.07.gz tyc2.dat.08.gz tyc2.dat.09.gz tyc2.dat.10.gz tyc2.dat.11.gz tyc2.dat.12.gz tyc2.dat.13.gz tyc2.dat.14.gz tyc2.dat.15.gz tyc2.dat.16.gz tyc2.dat.17.gz tyc2.dat.18.gz tyc2.dat.19.gz"
 
     # cdsarc.u-strasbg.fr redirects (HTTP 301) to cdsarc.cds.unistra.fr,
     # so the latter is used directly as the authoritative upstream fallback.
-    for mirror_base_url in "http://scan.sai.msu.ru/~kirx/data/tycho2/" "http://tau.kirx.net/vast_test_data/tycho2/" "https://cdsarc.cds.unistra.fr/ftp/I/259/" ; do
+    if [ -z "$VAST_COUNTRY_CODE" ] || [ "$VAST_COUNTRY_CODE" = "RU" ]; then
+        tycho2_mirrors="http://scan.sai.msu.ru/~kirx/data/tycho2/ http://tau.kirx.net/vast_test_data/tycho2/ https://cdsarc.cds.unistra.fr/ftp/I/259/"
+    else
+        tycho2_mirrors="http://tau.kirx.net/vast_test_data/tycho2/ http://scan.sai.msu.ru/~kirx/data/tycho2/ https://cdsarc.cds.unistra.fr/ftp/I/259/"
+    fi
+    for mirror_base_url in $tycho2_mirrors ; do
+        mirror_number=$((mirror_number+1))
         echo "Trying Tycho-2 mirror $mirror_base_url" >&2
         # ReadMe is kept for provenance, but its absence is not fatal
         if [ ! -s ReadMe ]; then
-            curl --silent --max-time 60 $VAST_CURL_PROXY --insecure -o ReadMe "${mirror_base_url}ReadMe" 2>/dev/null
+            curl --silent --fail --connect-timeout 10 --max-time 60 $VAST_CURL_PROXY --insecure -o ReadMe "${mirror_base_url}ReadMe" 2>/dev/null
         fi
         n_missing=0
+        mirror_failed=0
         for item in $tycho2_gz_files ; do
             # keep a complete, integrity-checked file from a previous mirror or run
             if [ -s "$item" ] && gzip -t "$item" 2>/dev/null ; then
                 continue
             fi
-            echo "Downloading: $item" >&2
-            curl --silent --show-error --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC \
-                $VAST_CURL_PROXY --insecure --continue-at - --retry $max_retries --retry-delay $retry_delay \
-                --create-dirs -o "$item" "${mirror_base_url}${item}"
-            if [ $? -eq 0 ]; then
-                if gzip -t "$item" 2>/dev/null ; then
-                    continue
-                fi
-                # complete but corrupt (e.g. a resume stitched across mirrors):
-                # discard so the next mirror downloads it from scratch
-                echo "Warning: $item fails the gzip integrity test - discarding it" >&2
+            n_missing=$((n_missing+1))
+            if [ $mirror_failed -eq 1 ]; then
+                continue
+            fi
+            # a partial file left by the previous mirror cannot be completed here
+            if [ $mirror_number -gt 1 ]; then
                 rm -f "$item"
             fi
-            # transfer failed: keep the partial file for resuming from the next mirror
-            n_missing=$((n_missing+1))
+            echo "Downloading: $item" >&2
+            curl --silent --show-error --fail --connect-timeout 10 --speed-limit 1000 --speed-time 30 --max-time 600 \
+                $VAST_CURL_PROXY --insecure --continue-at - --retry 2 --retry-delay 5 \
+                --create-dirs -o "$item" "${mirror_base_url}${item}"
+            curl_exit_code=$?
+            if [ $curl_exit_code -eq 0 ]; then
+                if gzip -t "$item" 2>/dev/null ; then
+                    n_missing=$((n_missing-1))
+                    continue
+                fi
+                # complete but corrupt (e.g. a partial file from the other mirror
+                # completed here): discard so the next mirror downloads it from scratch
+                echo "Warning: $item fails the gzip integrity test - discarding it" >&2
+                rm -f "$item"
+                continue
+            fi
+            # The transfer failed (no connection, a stall, a trickle or the time
+            # limit). The remaining files go to the next mirror. A partial file is
+            # left in place: a later mirror of this run starts the file afresh, and
+            # the next run resumes it if this mirror is again the first one to answer.
+            echo "Warning: $mirror_base_url failed on $item (curl exit code $curl_exit_code) - not asking this mirror for the remaining files" >&2
+            mirror_failed=1
         done
         if [ "$n_missing" -eq 0 ]; then
             echo "All Tycho-2 files downloaded successfully" >&2
@@ -894,16 +962,21 @@ for FILE_TO_UPDATE in ObsCodes.html astorb.dat lib/catalogs/vsx.dat lib/catalogs
   CATALOG_IS_OPTIONAL=0
   if [ "$FILE_TO_UPDATE" == "ObsCodes.html" ];then
    TMP_OUTPUT="ObsCodes.html_new"
-   # curl https://www.minorplanetcenter.net/iau/lists/ObsCodes.html > ObsCodes.html
-   CURL_COMMAND="curl $VAST_CURL_PROXY --connect-timeout 10 --retry 1 --retry-delay 30 --speed-limit 100 --speed-time 30 --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC --insecure --continue-at - --output $TMP_OUTPUT https://www.minorplanetcenter.net/iau/lists/ObsCodes.html"
-   CURL_LOCAL_COMMAND="curl $VAST_CURL_PROXY --connect-timeout 10 --retry 1 --retry-delay 30 --speed-limit 100 --speed-time 30 --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC --insecure --continue-at - --output $TMP_OUTPUT http://scan.sai.msu.ru/~kirx/vast_catalogs/ObsCodes.html"
+   # The two mirrors first, in the country-code order used for the other catalogs,
+   # then the MPC original. The scan.sai.msu.ru URL used to be hard-coded first for
+   # everyone, so a host that could not reach scan.sai.msu.ru waited for it on every
+   # update before asking anyone else. A mirror without the file answers with a short
+   # error page, which the 50 kB size floor rejects so the next source gets its turn.
+   CURL_LOCAL_COMMAND="curl $VAST_CURL_PROXY --connect-timeout 10 --retry 1 --retry-delay 30 --speed-limit 1000 --speed-time 30 --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC --insecure --continue-at - --output $TMP_OUTPUT $LOCAL_SERVER/ObsCodes.html"
+   CURL_COMMAND="curl $VAST_CURL_PROXY --connect-timeout 10 --retry 1 --retry-delay 30 --speed-limit 1000 --speed-time 30 --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC --insecure --continue-at - --output $TMP_OUTPUT $ALTERNATIVE_SERVER/ObsCodes.html"
+   CURL_SECOND_FALLBACK_COMMAND="curl $VAST_CURL_PROXY --connect-timeout 10 --retry 1 --retry-delay 30 --speed-limit 1000 --speed-time 30 --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC --insecure --continue-at - --output $TMP_OUTPUT https://www.minorplanetcenter.net/iau/lists/ObsCodes.html"
    UNPACK_COMMAND="ls $TMP_OUTPUT"
    DOWNLOAD_TARGET_FILE="$TMP_OUTPUT"
   fi
   if [ "$FILE_TO_UPDATE" == "astorb.dat" ];then
    TMP_OUTPUT="astorb_dat_new"
-   CURL_COMMAND="curl $VAST_CURL_PROXY --connect-timeout 10 --retry 1 --retry-delay 30 --speed-limit 100 --speed-time 30 --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC --insecure --continue-at - --output $TMP_OUTPUT.gz https://ftp.lowell.edu/pub/elgb/astorb.dat.gz"
-   CURL_LOCAL_COMMAND="curl $VAST_CURL_PROXY --connect-timeout 10 --retry 1 --retry-delay 30 --speed-limit 100 --speed-time 30 --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC --insecure --continue-at - --output $TMP_OUTPUT.gz $LOCAL_SERVER/astorb.dat.gz"
+   CURL_COMMAND="curl $VAST_CURL_PROXY --connect-timeout 10 --retry 1 --retry-delay 30 --speed-limit 1000 --speed-time 30 --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC --insecure --continue-at - --output $TMP_OUTPUT.gz https://ftp.lowell.edu/pub/elgb/astorb.dat.gz"
+   CURL_LOCAL_COMMAND="curl $VAST_CURL_PROXY --connect-timeout 10 --retry 1 --retry-delay 30 --speed-limit 1000 --speed-time 30 --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC --insecure --continue-at - --output $TMP_OUTPUT.gz $LOCAL_SERVER/astorb.dat.gz"
    UNPACK_COMMAND="gunzip $TMP_OUTPUT.gz"
    DOWNLOAD_TARGET_FILE="$TMP_OUTPUT.gz"
   fi
@@ -913,9 +986,9 @@ for FILE_TO_UPDATE in ObsCodes.html astorb.dat lib/catalogs/vsx.dat lib/catalogs
    # as for asassnv.csv. Outside Russia the chain used to be kirx.net -> CDS FTP only:
    # on 2026-11-11 CDS answered neither FTP nor HTTPS from tau.kirx.net, so a host without
    # an installed copy depended on kirx.net alone, though scan.sai.msu.ru had the same file.
-   CURL_COMMAND="curl $VAST_CURL_PROXY --connect-timeout 10 --retry 1 --retry-delay 30 --speed-limit 100 --speed-time 30 --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC --insecure --continue-at - --output $TMP_OUTPUT.gz $ALTERNATIVE_SERVER/vsx.dat.gz"
-   CURL_LOCAL_COMMAND="curl $VAST_CURL_PROXY --connect-timeout 10 --retry 1 --retry-delay 30 --speed-limit 100 --speed-time 30 --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC --insecure --continue-at - --output $TMP_OUTPUT.gz $LOCAL_SERVER/vsx.dat.gz"
-   CURL_SECOND_FALLBACK_COMMAND="curl $VAST_CURL_PROXY --connect-timeout 10 --retry 1 --retry-delay 30 --speed-limit 100 --speed-time 30 --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC --insecure --continue-at - --output $TMP_OUTPUT.gz ftp://cdsarc.u-strasbg.fr/pub/cats/B/vsx/vsx.dat.gz"
+   CURL_COMMAND="curl $VAST_CURL_PROXY --connect-timeout 10 --retry 1 --retry-delay 30 --speed-limit 1000 --speed-time 30 --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC --insecure --continue-at - --output $TMP_OUTPUT.gz $ALTERNATIVE_SERVER/vsx.dat.gz"
+   CURL_LOCAL_COMMAND="curl $VAST_CURL_PROXY --connect-timeout 10 --retry 1 --retry-delay 30 --speed-limit 1000 --speed-time 30 --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC --insecure --continue-at - --output $TMP_OUTPUT.gz $LOCAL_SERVER/vsx.dat.gz"
+   CURL_SECOND_FALLBACK_COMMAND="curl $VAST_CURL_PROXY --connect-timeout 10 --retry 1 --retry-delay 30 --speed-limit 1000 --speed-time 30 --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC --insecure --continue-at - --output $TMP_OUTPUT.gz ftp://cdsarc.u-strasbg.fr/pub/cats/B/vsx/vsx.dat.gz"
    UNPACK_COMMAND="gunzip $TMP_OUTPUT.gz"
    DOWNLOAD_TARGET_FILE="$TMP_OUTPUT.gz"
   fi
@@ -954,9 +1027,9 @@ for FILE_TO_UPDATE in ObsCodes.html astorb.dat lib/catalogs/vsx.dat lib/catalogs
    #   curl: (3) URL rejected: Port number was not a decimal number between 0 and 65535
    # That is what silently disabled this fallback once before. Bare '?' and '&' are
    # safe: word splitting does not re-parse shell operators.
-   CURL_COMMAND="curl $VAST_CURL_PROXY --connect-timeout 10 --retry 1 --retry-delay 30 --speed-limit 100 --speed-time 30 --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC --insecure --continue-at - --output $TMP_OUTPUT $ALTERNATIVE_SERVER/asassnv.csv"
-   CURL_LOCAL_COMMAND="curl $VAST_CURL_PROXY --connect-timeout 10 --retry 1 --retry-delay 30 --speed-limit 100 --speed-time 30 --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC --insecure --continue-at - --output $TMP_OUTPUT $LOCAL_SERVER/asassnv.csv"
-   CURL_SECOND_FALLBACK_COMMAND="curl $VAST_CURL_PROXY --location --connect-timeout 10 --retry 1 --retry-delay 30 --speed-limit 100 --speed-time 30 --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC --insecure --continue-at - --output $TMP_OUTPUT https://drive.usercontent.google.com/download?id=136bTIHxANp9C2WxizkST-lJ4eWNzkE7N&export=download&confirm=t"
+   CURL_COMMAND="curl $VAST_CURL_PROXY --connect-timeout 10 --retry 1 --retry-delay 30 --speed-limit 1000 --speed-time 30 --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC --insecure --continue-at - --output $TMP_OUTPUT $ALTERNATIVE_SERVER/asassnv.csv"
+   CURL_LOCAL_COMMAND="curl $VAST_CURL_PROXY --connect-timeout 10 --retry 1 --retry-delay 30 --speed-limit 1000 --speed-time 30 --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC --insecure --continue-at - --output $TMP_OUTPUT $LOCAL_SERVER/asassnv.csv"
+   CURL_SECOND_FALLBACK_COMMAND="curl $VAST_CURL_PROXY --location --connect-timeout 10 --retry 1 --retry-delay 30 --speed-limit 1000 --speed-time 30 --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC --insecure --continue-at - --output $TMP_OUTPUT https://drive.usercontent.google.com/download?id=136bTIHxANp9C2WxizkST-lJ4eWNzkE7N&export=download&confirm=t"
    UNPACK_COMMAND=""
    DOWNLOAD_TARGET_FILE="$TMP_OUTPUT"
   fi
@@ -1182,7 +1255,7 @@ if [ ! -s "lib/catalogs/bright_star_catalog_original.txt" ] || [ ! -s "lib/catal
   BSC_DOWNLOAD_TMP="lib/catalogs/bright_star_catalog_original.txt.download$$"
   for BSC_SERVER in "$LOCAL_SERVER" "$ALTERNATIVE_SERVER" ;do
    rm -f "$BSC_DOWNLOAD_TMP"
-   if ! curl $VAST_CURL_PROXY --connect-timeout 10 --retry 1 --retry-delay 30 --speed-limit 100 --speed-time 30 --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC --insecure --silent --show-error --fail --output "$BSC_DOWNLOAD_TMP" "$BSC_SERVER/bright_star_catalog_original.txt" ;then
+   if ! curl $VAST_CURL_PROXY --connect-timeout 10 --retry 1 --retry-delay 30 --speed-limit 1000 --speed-time 30 --max-time $CATALOG_DOWNLOAD_TIMEOUT_SEC --insecure --silent --show-error --fail --output "$BSC_DOWNLOAD_TMP" "$BSC_SERVER/bright_star_catalog_original.txt" ;then
     echo "Could not download $BSC_SERVER/bright_star_catalog_original.txt" >&2
     continue
    fi
@@ -1274,7 +1347,8 @@ if [ ! -f "$TYCHO_PATH/tyc2.dat.00" ];then
   cd "$TYCHO_PATH" || exit 1
   # Remove unpacked files of any incomplete copy of Tycho-2. Partial .gz
   # downloads are deliberately kept: get_tycho2_from_scan_with_curl resumes
-  # them (and discards them if they fail the gzip integrity test).
+  # them from the first mirror that answers (and discards them if they fail
+  # the gzip integrity test or have to come from another mirror).
   for i in tyc2.dat.?? ;do
    if [ -f "$i" ];then
     rm -f "$i"
@@ -1285,7 +1359,7 @@ if [ ! -f "$TYCHO_PATH/tyc2.dat.00" ];then
   # No $VAST_CURL_PROXY support here!
   #wget -nH --cut-dirs=4 --no-parent -r -l0 -c -A 'ReadMe,*.gz,robots.txt' "http://scan.sai.msu.ru/~kirx/data/tycho2/"
   if ! get_tycho2_from_scan_with_curl ; then
-   echo "ERROR in $0: failed to download the Tycho-2 catalog copy from scan.sai.msu.ru" >&2
+   echo "ERROR in $0: failed to download the Tycho-2 catalog from any of its mirrors" >&2
    cd "$VASTDIR" || exit 1
    exit 1
   fi

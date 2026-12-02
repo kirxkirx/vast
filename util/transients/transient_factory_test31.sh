@@ -2674,17 +2674,24 @@ if [ -z "$GAIA_DR2_CLIENT" ] || [ "$GAIA_DR2_CLIENT" = "auto" ];then
  fi
 fi
 export GAIA_DR2_CLIENT
+# The online services are followed by Gaia DR2 at the GAVO Data Center as the last resort of
+# the known-star check, unless GAIA_DR2_GAVO_FALLBACK=no (see query_gaia_dr2 in
+# util/transients/report_transient.sh)
+GAIA_DR2_GAVO_FALLBACK_TEXT=", then the GAVO TAP service as the last resort"
+if [ "$GAIA_DR2_GAVO_FALLBACK" = "no" ];then
+ GAIA_DR2_GAVO_FALLBACK_TEXT=""
+fi
 case "$GAIA_DR2_CLIENT" in
  local)
   echo "GAIA_DR2_CLIENT=$GAIA_DR2_CLIENT (lib/catalogs/local_star_catalog -> local copy: $(grep '^description=' lib/catalogs/gaia_dr2/catalog_info.txt | cut -d= -f2-))" ;;
  tycho2_ucac5)
   echo "GAIA_DR2_CLIENT=$GAIA_DR2_CLIENT (EXPERIMENTAL: lib/catalogs/local_star_catalog -> local Tycho-2 and UCAC5 copies)" ;;
  esa_tap)
-  echo "GAIA_DR2_CLIENT=$GAIA_DR2_CLIENT (lib/gaia_dr2_cone_search.sh -> ESA Gaia Archive TAP service, then VizieR)" ;;
+  echo "GAIA_DR2_CLIENT=$GAIA_DR2_CLIENT (lib/gaia_dr2_cone_search.sh -> ESA Gaia Archive TAP service, then VizieR$GAIA_DR2_GAVO_FALLBACK_TEXT)" ;;
  none)
   echo "GAIA_DR2_CLIENT=$GAIA_DR2_CLIENT (no known-star check of the candidates)" ;;
  *)
-  echo "GAIA_DR2_CLIENT=$GAIA_DR2_CLIENT (lib/vizquery -> VizieR $VIZIER_SITE, then the ESA Gaia Archive TAP service)" ;;
+  echo "GAIA_DR2_CLIENT=$GAIA_DR2_CLIENT (lib/vizquery -> VizieR $VIZIER_SITE, then the ESA Gaia Archive TAP service$GAIA_DR2_GAVO_FALLBACK_TEXT)" ;;
 esac | tee -a transient_factory_test31.txt
 if [ "$APASS_KNOWN_STAR_CHECK" = "yes" ];then
  echo "The APASS known-star check of the candidates is enabled with APASS_KNOWN_STAR_CHECK=yes (it needs CDS VizieR)" | tee -a transient_factory_test31.txt

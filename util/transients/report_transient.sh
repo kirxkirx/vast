@@ -132,7 +132,13 @@ function online_id_vizier_is_unreachable {
 #  esa_tap       the ESA Gaia archive, then VizieR
 #  vizquery      VizieR, then the ESA Gaia archive
 # A local catalog that cannot be read falls back to the online services. VizieR is not
-# asked when the factory found it unreachable (VIZIER_UNREACHABLE=yes).
+# asked when the factory found it unreachable (VIZIER_UNREACHABLE=yes). When none of these
+# gives a query result, Gaia DR2 at the GAVO Data Center (Heidelberg, table gaia.dr2light) is
+# asked as the last resort: from 2026-11-25 the ESA archive answered every query with its
+# 'preparations for DR4' web page while CDS VizieR was down too, so on a host without the
+# local copy the check found no star at all and kept every candidate. GAVO's gaia.dr2light
+# gave the same answers as ESA and as the local copy in 506 test queries (2026-12-01).
+# GAIA_DR2_GAVO_FALLBACK=no switches the GAVO fallback off.
 # Arguments are passed through to the selected client in vizquery-compatible format.
 # Output format is the same for all clients.
 function query_gaia_dr2 {
@@ -143,6 +149,7 @@ function query_gaia_dr2 {
  local sort_band="$5"
  local max_results="$6"
  local VIZIER_REPLY
+ local ESA_ASKED="no"
 
  # Default to vizquery if GAIA_DR2_CLIENT is not set
  if [ -z "$GAIA_DR2_CLIENT" ]; then
@@ -179,6 +186,7 @@ function query_gaia_dr2 {
  # A refusal (HTTP 503, queue full) or an outage still fails within seconds, so the 90 s limit
  # costs time only while ESA is slow but answering.
  if [ "$GAIA_DR2_CLIENT" != "vizquery" ] || [ "$VIZIER_UNREACHABLE" = "yes" ]; then
+  ESA_ASKED="yes"
   if [ -x lib/gaia_dr2_cone_search.sh ] && lib/gaia_dr2_cone_search.sh \
    -c="$coords" \
    -c.rs="$search_radius_arcsec" \
@@ -213,15 +221,34 @@ function query_gaia_dr2 {
  # VizieR gave no complete reply: when GAIA_DR2_CLIENT=vizquery was chosen at the start of
  # the run, ESA has not been asked yet. (Until 2026-11 the check relied on VizieR alone
  # whenever the per-run probe picked it, and found no star at all while CDS was down.)
- if [ "$GAIA_DR2_CLIENT" = "vizquery" ] && [ "$VIZIER_UNREACHABLE" != "yes" ] && [ -x lib/gaia_dr2_cone_search.sh ]; then
-  lib/gaia_dr2_cone_search.sh \
+ # Whether ESA was asked is tracked, not derived from VIZIER_UNREACHABLE: vizier_is_unreachable
+ # may have changed it from "unknown" to "yes" above, and ESA was then never asked.
+ if [ "$ESA_ASKED" = "no" ] && [ -x lib/gaia_dr2_cone_search.sh ]; then
+  if lib/gaia_dr2_cone_search.sh \
    -c="$coords" \
    -c.rs="$search_radius_arcsec" \
    -out.max="$max_results" \
    -sort="$sort_band" \
    "$sort_band=$mag_bright..$mag_faint" \
-   -timeout=90 2>/dev/null
-  return $?
+   -timeout=90 2>/dev/null ;then
+   return 0
+  fi
+ fi
+ # The last resort: Gaia DR2 at the GAVO Data Center (see the note above this function).
+ # On 2026-12-01/02 GAVO answered all of 1082 timed queries within 5.7 s (median 2.4 s; one
+ # earlier query took 98 s, apparently a cold start), so the 30 s limit loses hardly any
+ # answer and a hang costs at most 30 s per candidate.
+ if [ "$GAIA_DR2_GAVO_FALLBACK" != "no" ] && [ -x lib/gaia_dr2_cone_search.sh ]; then
+  if lib/gaia_dr2_cone_search.sh \
+   -service=gavo \
+   -c="$coords" \
+   -c.rs="$search_radius_arcsec" \
+   -out.max="$max_results" \
+   -sort="$sort_band" \
+   "$sort_band=$mag_bright..$mag_faint" \
+   -timeout=30 2>/dev/null ;then
+   return 0
+  fi
  fi
  return 1
 }
