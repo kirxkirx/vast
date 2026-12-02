@@ -2369,13 +2369,18 @@ Checking:
   ../tycho2 from the test data (GitHub release first) before that test, so CI does not
   download Tycho-2 from the mirrors at all. util/identify.sh got --connect-timeout 10 (4
   uploads x 135 s in the same run).
-- Mirror contents (2026-12-01): unpacked Tycho-2 is byte-identical on scan, tau and the GitHub
-  release tycho2.tar.bz2, but the .gz files differ (tau: CDS originals; scan: a 2019 gzip -9
-  recompression), so a partial .gz can only be resumed from the mirror it came from. The
-  vast_catalogs mirror is kirx.net/~kirx/vast_catalogs (same IP as tau.kirx.net, which itself
-  only serves /vast_catalogs/gaia_dr2 and /vast_test_data). vsx.dat.gz and the BSC are
-  identical on kirx.net and scan; asassnv.csv and astorb.dat.gz differ (scan's astorb was
-  69 days old). ObsCodes.html was only on scan, dated 2025-11-24; the chain is now
+- Mirror contents: made byte-identical on 2026-12-02 (before that, scan's Tycho-2 .gz files
+  were a 2019 gzip -9 recompression and its astorb.dat.gz, asassnv.csv and ObsCodes.html were
+  stale). Masters: Tycho-2 on tau (/var/www/tau.kirx.net/htdocs/vast_test_data/tycho2, the CDS
+  originals, same as the GitHub release tycho2.tar.bz2); the catalogs on polaris itself
+  (kirx.net/~kirx/vast_catalogs = polaris:~kirx/public_html/vast_catalogs, NOT tau; tau's
+  htdocs/vast_catalogs only has gaia_dr2 and gaia_dr3_nearby). scan serves the copies from
+  $HOME/public_html/{vast_catalogs,data/tycho2}. Both directories on each mirror carry an
+  MD5SUM.txt; compare the lists from outside with diff <(curl -s URL1/MD5SUM.txt) <(curl -s
+  URL2/MD5SUM.txt). scan CANNOT connect to kirx.net (DPI filtering in Russia) but kirx.net can
+  ssh to scan, so syncing is a push from polaris (catalogs) or from tau via ssh -J polaris
+  (Tycho-2), with the user's out-of-tree scripts in ~/vast_mirror_sync. polaris's root disk
+  is full (350 MB free on 2026-12-02): never stage data there. The ObsCodes chain is
   LOCAL_SERVER, ALTERNATIVE_SERVER, then the MPC (a 404 page is rejected by the 50 kB floor).
   The Gaia DR2 copy has 1801 files (catalog_info.txt, z001-z900 and their .idx) and the same
   MD5SUM.txt on tau and scan.
