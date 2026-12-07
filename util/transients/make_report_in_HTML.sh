@@ -8,7 +8,7 @@ export LANGUAGE LC_ALL
 #################################
 
 function remove_all_report_transient_output_files() {
- for FILE_TO_REMOVE in transient_report/index.tmp2__report_transient_output__* exclusion_list_gaiadr2.txt__* exclusion_list_apass.txt__* exclusion_list_local.txt__* test.mpc__* ;do
+ for FILE_TO_REMOVE in transient_report/index.tmp2__report_transient_output__* exclusion_list_gaiadr2.txt__* exclusion_list_apass.txt__* exclusion_list_local.txt__* gaia_dr2_query_status.txt__* test.mpc__* ;do
   if [ -f "$FILE_TO_REMOVE" ];then
    rm -f "$FILE_TO_REMOVE"
   fi
@@ -156,6 +156,40 @@ for LISTFILE_COMBINED in exclusion_list_gaiadr2.txt exclusion_list_apass.txt exc
   fi
  done
 done
+
+# Known-star check accounting. report_transient.sh leaves one status file for each candidate
+# it asked Gaia DR2 about: "answered"; "no_answer" when no Gaia DR2 source (local copy, ESA,
+# VizieR, GAVO) gave a query result because of an outage; "client_problem" when the query
+# failed for another reason (see the return codes of query_gaia_dr2 in report_transient.sh).
+# A candidate without a result is kept as if no star were there, so an outage of the Gaia
+# DR2 services inflates the candidate list (Sgr-04 test field: about 130 candidates with
+# every query answered, 250 with none). The one line printed here goes to the processing
+# log; test_vast.sh reads the no_answer_kept number from it.
+# The line is not a WARNING on purpose: during a long outage it would be the last WARNING
+# of every field, the only one unmw combine_reports.sh shows.
+GAIA_DR2_CANDIDATES_QUERIED=0
+GAIA_DR2_CANDIDATES_NO_ANSWER=0
+GAIA_DR2_CANDIDATES_NO_ANSWER_KEPT=0
+GAIA_DR2_CANDIDATES_CLIENT_PROBLEM=0
+for GAIA_DR2_STATUS_FILE in gaia_dr2_query_status.txt__* ;do
+ if [ -f "$GAIA_DR2_STATUS_FILE" ];then
+  GAIA_DR2_CANDIDATES_QUERIED=$((GAIA_DR2_CANDIDATES_QUERIED+1))
+  GAIA_DR2_STATUS=$(head -n1 "$GAIA_DR2_STATUS_FILE")
+  if [ "$GAIA_DR2_STATUS" = "no_answer" ];then
+   GAIA_DR2_CANDIDATES_NO_ANSWER=$((GAIA_DR2_CANDIDATES_NO_ANSWER+1))
+   # ...and report_transient.sh kept the candidate (no later check rejected it)
+   if [ -f transient_report/index.tmp2__report_transient_output__GOOD__"${GAIA_DR2_STATUS_FILE#gaia_dr2_query_status.txt__}" ];then
+    GAIA_DR2_CANDIDATES_NO_ANSWER_KEPT=$((GAIA_DR2_CANDIDATES_NO_ANSWER_KEPT+1))
+   fi
+  elif [ "$GAIA_DR2_STATUS" != "answered" ];then
+   GAIA_DR2_CANDIDATES_CLIENT_PROBLEM=$((GAIA_DR2_CANDIDATES_CLIENT_PROBLEM+1))
+  fi
+  rm -f "$GAIA_DR2_STATUS_FILE"
+ fi
+done
+if [ "$GAIA_DR2_CANDIDATES_QUERIED" -gt 0 ];then
+ echo "Gaia DR2 known-star check: queried=$GAIA_DR2_CANDIDATES_QUERIED no_answer=$GAIA_DR2_CANDIDATES_NO_ANSWER no_answer_kept=$GAIA_DR2_CANDIDATES_NO_ANSWER_KEPT client_problem=$GAIA_DR2_CANDIDATES_CLIENT_PROBLEM (candidates queried; queries lost to an outage of the Gaia DR2 services; of those candidates, kept in the list; queries that failed for another reason)"
+fi
 
 PHASE1_END_UNIXSEC=$(date +%s)
 echo "make_report_in_HTML.sh Phase 1 (network queries): $((PHASE1_END_UNIXSEC - MAKE_REPORT_START_UNIXSEC))s" >&2

@@ -1044,6 +1044,20 @@ function get_vizier_gaia_info_from_test31_log() {
  echo "${GAIA_DR2_CLIENT_USED}_${VIZIER_SITE_USED}"
 }
 
+# The number of candidates that are in the transient report only because no Gaia DR2 source
+# answered their known-star query, summed over the SExtractor passes of the run.
+# util/transients/make_report_in_HTML.sh prints one line
+#  Gaia DR2 known-star check: queried=N no_answer=N no_answer_kept=N ...
+# per report it makes into the processing log, which is included in transient_report/index.html.
+# Prints 0 when there is no such line (no candidate needed the query, or the check is off).
+function get_number_of_candidates_kept_without_gaia_dr2_answer() {
+ if [ -f transient_report/index.html ];then
+  grep 'Gaia DR2 known-star check: queried=' transient_report/index.html | awk 'BEGIN {n = 0} {for (i = 1; i <= NF; i++) {if ($i ~ /^no_answer_kept=[0-9]+$/) {split($i, keyvalue, "="); n += keyvalue[2]}}} END {printf "%d\n", n}'
+ else
+  echo 0
+ fi
+}
+
 
 # Test the connection right away
 test_internet_connection
@@ -15717,9 +15731,35 @@ if [ -d ../NMW-TexasTech__Sgr-04-Q1b1x1_nova_calibrated_test ];then
   # exclusion data and are not comparable. The count varies with the success
   # of the online Gaia/APASS exclusion queries)
   NUMBER_OF_CANDIDATES=$(grep 'script' transient_report/index.html | grep -c 'printCandidateNameWithAbsLink')
-  if [ "$NUMBER_OF_CANDIDATES" -lt 25 ] || [ "$NUMBER_OF_CANDIDATES" -gt 180 ];then
+  # A candidate whose known-star query no Gaia DR2 source answered stays in the list, so an
+  # outage of the Gaia DR2 services inflates the count: 250 candidates here with no answer at
+  # all, and 187 in the CI run of 2026-12-03, when the ESA archive answered HTTP 429, CDS was
+  # down and GAVO was slower than its time limit. The processing log says how many candidates
+  # were kept that way. With all the queries answered the count would be smaller by that
+  # number at most, so if the count is over the limit even without them, that is a failure;
+  # otherwise the upper limit cannot be judged in this run, which is recorded under an
+  # informational code that is not counted in the exit code (see the end of this script).
+  SGR04NOVA_KEPT_WITHOUT_GAIA_ANSWER=$(get_number_of_candidates_kept_without_gaia_dr2_answer)
+  re='^[0-9]+$'
+  if ! [[ $SGR04NOVA_KEPT_WITHOUT_GAIA_ANSWER =~ $re ]] ; then
+   SGR04NOVA_KEPT_WITHOUT_GAIA_ANSWER=0
+  fi
+  if [ "$NUMBER_OF_CANDIDATES" -lt 25 ];then
    TEST_PASSED=0
    FAILED_TEST_CODES="$FAILED_TEST_CODES SGR04NOVA_NCANDIDATES_$NUMBER_OF_CANDIDATES"
+  elif [ "$NUMBER_OF_CANDIDATES" -gt 180 ];then
+   if [ $((NUMBER_OF_CANDIDATES - SGR04NOVA_KEPT_WITHOUT_GAIA_ANSWER)) -gt 180 ];then
+    TEST_PASSED=0
+    FAILED_TEST_CODES="$FAILED_TEST_CODES SGR04NOVA_NCANDIDATES_${NUMBER_OF_CANDIDATES}_NOGAIAANSWER_${SGR04NOVA_KEPT_WITHOUT_GAIA_ANSWER}"
+   else
+    FAILED_TEST_CODES="$FAILED_TEST_CODES SGR04NOVA_NCANDIDATES_NOT_CHECKED_GAIA_DR2_UNAVAILABLE"
+    DEBUG_OUTPUT="$DEBUG_OUTPUT
+###### SGR04NOVA_NCANDIDATES_NOT_CHECKED_GAIA_DR2_UNAVAILABLE ######
+$NUMBER_OF_CANDIDATES candidates (the limit is 180), $SGR04NOVA_KEPT_WITHOUT_GAIA_ANSWER of them kept because no Gaia DR2 source answered their known-star query
+$(grep 'Gaia DR2 known-star check: queried=' transient_report/index.html)
+#########################################################
+"
+   fi
   fi
 
   # ----------------------------------------------------------------------
@@ -37063,56 +37103,65 @@ if command -v python3 &>/dev/null && \
  python3 -c "import skyfield" &>/dev/null && \
  python3 -c "import numpy" &>/dev/null && \
  python3 -c "import pandas" &>/dev/null; then
- 
+
  export MPC_CODE="C32"
+
+ # JPL HORIZONS against a position saved from it, for a fixed date in the past.
+ # (The two remote runs of util/comets.sh in this section have a time limit: its HORIZONS
+ # requests have none of their own, and a server that takes the connection and then says
+ # nothing would hold the whole test run. A run normally takes about a minute.)
+ EXPECTED_C32_POSITION_FROM_HORIZONS="09:54:29.38 +11:34:37.1"
+ export COMET_SH_LOCAL_OR_REMOTE="remote"
+ POSITION_REMOTE_JPL_HORIZONS=$($(lib/find_timeout_command.sh) 300 util/comets.sh 2460595.28063657 | grep '29P/Schwassmann-Wachmann' | head -n1 | awk '{print $1" "$2}')
+ if [ -z "$POSITION_REMOTE_JPL_HORIZONS" ];then
+  TEST_PASSED=0
+  FAILED_TEST_CODES="$FAILED_TEST_CODES SOLAR_SYSTEM_INFO_remote_comets_computation_failed"
+ else
+  # 0.0028 deg is 10 arcsec. (The flag makes the check fail when there is no
+  # 'Angular distance' line to judge: with a bare exit in the main rule awk would
+  # return 0 on empty input and a position that cannot be parsed would pass.)
+  if ! lib/put_two_sources_in_one_field $POSITION_REMOTE_JPL_HORIZONS $EXPECTED_C32_POSITION_FROM_HORIZONS 2>&1 | grep 'Angular distance' | awk 'BEGIN {rc = 1} {if ($5 + 0 < 0.0028) rc = 0} END {exit rc}' ;then
+   TEST_PASSED=0
+   FAILED_TEST_CODES="$FAILED_TEST_CODES SOLAR_SYSTEM_INFO_COMET_REMOTE_POSITION_MISMATCH_${POSITION_REMOTE_JPL_HORIZONS// /_}_${EXPECTED_C32_POSITION_FROM_HORIZONS// /_}"
+  fi
+ fi
+
+ # The local computation against JPL HORIZONS, for the CURRENT date.
+ # util/comet_finder/main.py propagates the MPC elements (CometEls.txt) as a two-body
+ # orbit. The MPC re-issues that file every day with the osculation epoch set to the date of
+ # the file, so the local position is accurate around the present - which is when
+ # util/comets.sh is used, on images that were just taken - and gets worse away from the
+ # epoch. Until 2026-12 this check compared the local position for the fixed date above
+ # with the saved HORIZONS position: for 29P the offset grew with the epoch of the elements
+ # (4.8 arcsec with the elements of 2025-12, 9.7 of 2026-07, 31 of 2026-12, and it would be
+ # 160 by 2027-12), passed the 30 arcsec tolerance on 2026-12-04 and failed the CI runs from
+ # then on, the rounding of the published eccentricity alone moving it by 0.65 arcsec from
+ # day to day. For the current date the two computations agree to about 1 arcsec (1.24 on
+ # 2026-12-07) whatever the date is, so the comparison is made there and the fixed date is
+ # left to the HORIZONS check above. 0.0084 deg is 30 arcsec, the tolerance of the local
+ # planet position test below. It leaves plenty of room for elements that are some days
+ # old: util/comet_finder/main.py remakes its list of comets once a day and goes on with
+ # the list it has while the MPC cannot be reached.
+ SOLAR_SYSTEM_INFO_JD_NOW=$(date +%s | awk '{printf "%.5f", $1/86400.0 + 2440587.5}')
  export COMET_SH_LOCAL_OR_REMOTE="local"
- POSITION_LOCAL_COMET_FINEDER=$(util/comets.sh 2460595.28063657 | grep '29P/Schwassmann-Wachmann' | head -n1 | awk '{print $1" "$2}')
- if [ $? -ne 0 ] || [ -z "$POSITION_LOCAL_COMET_FINEDER" ];then
+ POSITION_LOCAL_COMET_FINEDER=$(util/comets.sh "$SOLAR_SYSTEM_INFO_JD_NOW" | grep '29P/Schwassmann-Wachmann' | head -n1 | awk '{print $1" "$2}')
+ if [ -z "$POSITION_LOCAL_COMET_FINEDER" ];then
   TEST_PASSED=0
   FAILED_TEST_CODES="$FAILED_TEST_CODES SOLAR_SYSTEM_INFO_local_comets_computation_failed"
  fi
- 
- EXPECTED_C32_POSITION_FROM_HORIZONS="09:54:29.38 +11:34:37.1"
- if [ -n "$POSITION_LOCAL_COMET_FINEDER" ];then
-  # 0.0084 deg is 30 arcsec (same tolerance as the local planet position test below).
-  # The local computation is a two-body propagation from the osculation epoch of the
-  # latest MPC elements (CometEls.txt is downloaded fresh on every run), so its offset
-  # from the fully-perturbed HORIZONS position GROWS every time MPC re-issues the 29P
-  # elements with a newer epoch: measured 4.5 arcsec with epoch 2025-12-23 elements and
-  # 10.1 arcsec with epoch 2026-07-15 elements for this fixed 2024-10-11 test date.
-  if ! lib/put_two_sources_in_one_field $POSITION_LOCAL_COMET_FINEDER $EXPECTED_C32_POSITION_FROM_HORIZONS 2>&1 | grep 'Angular distance' | awk '{exit ($5 < 0.0084 ? 0 : 1)}' ;then
-   TEST_PASSED=0
-   FAILED_TEST_CODES="$FAILED_TEST_CODES SOLAR_SYSTEM_INFO_COMET_LOCAL_POSITION_MISMATCH_${POSITION_LOCAL_COMET_FINEDER// /_}_${EXPECTED_C32_POSITION_FROM_HORIZONS// /_}"
-  fi
- fi
- 
- 
  export COMET_SH_LOCAL_OR_REMOTE="remote"
- POSITION_REMOTE_JPL_HORIZONS=$(util/comets.sh 2460595.28063657 | grep '29P/Schwassmann-Wachmann' | head -n1 | awk '{print $1" "$2}')
- if [ $? -ne 0 ] || [ -z "$POSITION_REMOTE_JPL_HORIZONS" ];then
+ POSITION_REMOTE_JPL_HORIZONS_NOW=$($(lib/find_timeout_command.sh) 300 util/comets.sh "$SOLAR_SYSTEM_INFO_JD_NOW" | grep '29P/Schwassmann-Wachmann' | head -n1 | awk '{print $1" "$2}')
+ if [ -z "$POSITION_REMOTE_JPL_HORIZONS_NOW" ];then
   TEST_PASSED=0
-  FAILED_TEST_CODES="$FAILED_TEST_CODES SOLAR_SYSTEM_INFO_remote_comets_computation_failed"
+  FAILED_TEST_CODES="$FAILED_TEST_CODES SOLAR_SYSTEM_INFO_remote_comets_current_date_computation_failed"
  fi
- 
- if [ -n "$POSITION_REMOTE_JPL_HORIZONS" ];then
-  # 0.0028 deg is 10 arcsec
-  if ! lib/put_two_sources_in_one_field $POSITION_REMOTE_JPL_HORIZONS $EXPECTED_C32_POSITION_FROM_HORIZONS 2>&1 | grep 'Angular distance' | awk '{exit ($5 < 0.0028 ? 0 : 1)}' ;then
+ if [ -n "$POSITION_LOCAL_COMET_FINEDER" ] && [ -n "$POSITION_REMOTE_JPL_HORIZONS_NOW" ];then
+  if ! lib/put_two_sources_in_one_field $POSITION_LOCAL_COMET_FINEDER $POSITION_REMOTE_JPL_HORIZONS_NOW 2>&1 | grep 'Angular distance' | awk 'BEGIN {rc = 1} {if ($5 + 0 < 0.0084) rc = 0} END {exit rc}' ;then
    TEST_PASSED=0
-   FAILED_TEST_CODES="$FAILED_TEST_CODES SOLAR_SYSTEM_INFO_COMET_REMOTE_POSITION_MISMATCH_${POSITION_REMOTE_JPL_HORIZONS// /_}_${EXPECTED_C32_POSITION_FROM_HORIZONS// /_}"
-  fi 
- fi
-
-
- if [ -n "$POSITION_LOCAL_COMET_FINEDER" ] && [ -n "$POSITION_REMOTE_JPL_HORIZONS" ];then
-  # If both positions are there - try to compare them
-  # 0.0084 deg is 30 arcsec - the local side is a two-body propagation whose error
-  # grows with the MPC osculation epoch offset, see the comment at the LOCAL check above
-  if ! lib/put_two_sources_in_one_field $POSITION_LOCAL_COMET_FINEDER $POSITION_REMOTE_JPL_HORIZONS 2>&1 | grep 'Angular distance' | awk '{exit ($5 < 0.0084 ? 0 : 1)}' ;then
-   TEST_PASSED=0
-   FAILED_TEST_CODES="$FAILED_TEST_CODES SOLAR_SYSTEM_INFO_COMET_LOCAL_REMOTE_POSITION_MISMATCH_${POSITION_LOCAL_COMET_FINEDER// /_}_${POSITION_REMOTE_JPL_HORIZONS// /_}"
+   FAILED_TEST_CODES="$FAILED_TEST_CODES SOLAR_SYSTEM_INFO_COMET_LOCAL_REMOTE_POSITION_MISMATCH_JD${SOLAR_SYSTEM_INFO_JD_NOW}_${POSITION_LOCAL_COMET_FINEDER// /_}_${POSITION_REMOTE_JPL_HORIZONS_NOW// /_}"
   fi
- fi # if [ -n "$POSITION_LOCAL_COMET_FINEDER" ] && [ -n "$POSITION_REMOTE_JPL_HORIZONS" ];then
- 
+ fi
+
  unset COMET_SH_LOCAL_OR_REMOTE
  unset MPC_CODE
 else
@@ -38115,6 +38164,11 @@ if [ "$FAILED_TEST_CODES" != "NONE" ];then
  # machine without the local copy of the Gaia DR3 nearby stars; the same rule
  FAILED_TEST_CODES="${FAILED_TEST_CODES// UVCETI_ESA_UNAVAILABLE/}"
  FAILED_TEST_CODES="${FAILED_TEST_CODES// UVCETI_VIZIER_UNAVAILABLE/}"
+ # The Sgr-04 faint nova test could not judge the upper limit on the number of candidates:
+ # the count was over it only by candidates that were kept because no Gaia DR2 source (ESA,
+ # VizieR, GAVO) answered their known-star query. The same rule; a count over the limit with
+ # those candidates subtracted is the failure SGR04NOVA_NCANDIDATES_*_NOGAIAANSWER_*
+ FAILED_TEST_CODES="${FAILED_TEST_CODES// SGR04NOVA_NCANDIDATES_NOT_CHECKED_GAIA_DR2_UNAVAILABLE/}"
  # vizquery test uses an automatic retry on a missing '#END#' marker; the
  # retry-marker code survives into FAILED_TEST_CODES even when the retry
  # succeeds (external VizieR flakiness, not a VaST-side failure).

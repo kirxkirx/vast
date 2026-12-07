@@ -15,6 +15,8 @@ import argparse
 import math
 import fcntl
 import time
+import glob
+import socket
 
 # Attempt imports - will fail gracefully if not available
 try:
@@ -31,6 +33,20 @@ LOCAL_DATA_DIR = os.path.join(SCRIPT_DIR, "data")
 
 # Ephemeris file
 EPHEMERIDES_FILE = "de421.bsp"
+# The ephemeris is kept in lib/catalogs/comet_finder/ of the VaST directory, where
+# util/comet_finder/main.py keeps it and its list of comets (see the note at the top of that
+# file): on a transient search server lib/catalogs of every working copy is a link to the
+# reference copy, so all the copies share one file and it is downloaded once, not by every
+# copy for itself. An ephemeris already in one of the data directories above is used from
+# there.
+VAST_DIR = os.path.dirname(os.path.dirname(SCRIPT_DIR))
+SHARED_DATA_DIR = os.path.join(VAST_DIR, "lib", "catalogs", "comet_finder")
+# How long to wait for another process that is downloading the ephemeris, how long a
+# download may stand still, and how soon after a failed download the next one is tried
+# (the same values as in util/comet_finder/main.py)
+EPHEMERIS_WAIT_SEC = float(os.environ.get("COMET_FINDER_LIST_WAIT_SEC", 90))
+EPHEMERIS_STALL_TIMEOUT_SEC = 60.0
+EPHEMERIS_RETRY_SEC = 300.0
 
 # MPC observatory data
 LOCAL_OBSERVATORY_FILE = "ObsCodes.html"
@@ -96,17 +112,11 @@ def main():
 
 def get_data_directory():
     """
-    Determine data directory for ephemeris files.
-    Prefers comet_finder's data directory if it exists (to share de421.bsp).
+    Determine the data directory of this script (for the list of observatory codes).
+    Prefers comet_finder's data directory if it exists.
     Creates local data directory if needed.
+    The ephemeris has its own place, see find_ephemeris().
     """
-    # Check if comet_finder data directory exists and has ephemeris
-    comet_eph = os.path.join(COMET_FINDER_DATA_DIR, EPHEMERIDES_FILE)
-    if os.path.exists(comet_eph):
-        echo(f"Using shared ephemeris from comet_finder: {COMET_FINDER_DATA_DIR}")
-        return COMET_FINDER_DATA_DIR
-
-    # Check if comet_finder data directory exists (ephemeris may be downloaded later)
     if os.path.exists(COMET_FINDER_DATA_DIR):
         echo(f"Using comet_finder data directory: {COMET_FINDER_DATA_DIR}")
         return COMET_FINDER_DATA_DIR
@@ -118,70 +128,119 @@ def get_data_directory():
     return LOCAL_DATA_DIR
 
 
+def shared_data_dir_or_none():
+    """lib/catalogs/comet_finder/ of this VaST directory if files can be written there"""
+    try:
+        os.makedirs(SHARED_DATA_DIR, exist_ok=True)
+    except OSError:
+        return None
+    if os.access(SHARED_DATA_DIR, os.W_OK | os.X_OK):
+        return SHARED_DATA_DIR
+    return None
+
+
+def find_ephemeris():
+    """Where the JPL ephemeris is, or where it is to be downloaded to.
+
+    Returns (path, exists). The shared directory comes first; a file in a data directory
+    (downloaded by an earlier version of the scripts, or copied with the VaST directory)
+    is as good."""
+    shared_path = os.path.join(SHARED_DATA_DIR, EPHEMERIDES_FILE)
+    old_paths = [os.path.join(COMET_FINDER_DATA_DIR, EPHEMERIDES_FILE),
+                 os.path.join(LOCAL_DATA_DIR, EPHEMERIDES_FILE)]
+    for eph_path in [shared_path] + old_paths:
+        if os.path.exists(eph_path):
+            return eph_path, True
+    if shared_data_dir_or_none() is not None:
+        return shared_path, False
+    return os.path.join(load.directory, EPHEMERIDES_FILE), False
+
+
+def open_ephemeris(eph_path):
+    # (skyfield downloads the file if it is not in the directory of the loader)
+    return Loader(os.path.dirname(eph_path), verbose=load.verbose)(os.path.basename(eph_path))
+
+
+def remove_quietly(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 def load_ephemeris():
     """
-    Load ephemeris with file locking to handle concurrent access.
+    Load the JPL ephemeris, downloading it first if this installation does not have it -
+    once, whatever the number of processes that need it now.
+
+    This script and util/comet_finder/main.py run at the same time, and on a transient
+    search server so do the copies of both in every working copy; all of them look for the
+    file in the same shared directory. The one that gets the lock downloads (skyfield
+    writes to a temporary name and renames the complete file into place), the others wait
+    for the file: as long as the download goes on, EPHEMERIS_WAIT_SEC at most, after which
+    util/planets.sh and util/comets.sh ask JPL HORIZONS for this run. The lock is an flock,
+    which the system releases if its holder dies, so there is no stale lock to break; the
+    lock file itself is never removed (two processes could then lock two different files of
+    the same name). A download that failed is not repeated before EPHEMERIS_RETRY_SEC.
+
+    Keep in step with download_ephemeris() of util/comet_finder/main.py: the two have to
+    agree on the names of the file, the lock and the failure marker.
     """
-    global load
+    eph_path, ephemeris_exists = find_ephemeris()
+    if ephemeris_exists:
+        echo(f"Using the ephemeris {eph_path}")
+        return open_ephemeris(eph_path)
 
-    eph_path = os.path.join(load.directory, EPHEMERIDES_FILE)
-    lock_path = eph_path + ".lock"
-
-    # If ephemeris exists, just load it
-    if os.path.exists(eph_path):
-        return load(EPHEMERIDES_FILE)
-
-    # Need to download - use file locking to prevent race conditions
     echo("Ephemeris not found, downloading...")
-
-    # Create lock file directory if needed
-    lock_dir = os.path.dirname(lock_path)
-    if lock_dir and not os.path.exists(lock_dir):
-        os.makedirs(lock_dir)
-
-    # Try to acquire lock
-    max_wait = 300  # 5 minutes max wait
-    wait_time = 0
-
-    try:
-        lock_file = open(lock_path, 'w')
-        while wait_time < max_wait:
+    os.makedirs(os.path.dirname(eph_path), exist_ok=True)
+    failure_marker_path = eph_path + ".fetch_failed"
+    wait_until = time.time() + EPHEMERIS_WAIT_SEC
+    with open(eph_path + ".lock", "a") as lock_file:
+        while True:
             try:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                # Got the lock - check if another process downloaded it while we waited
+                break
+            except OSError:
+                # Another process is downloading
                 if os.path.exists(eph_path):
                     echo("Ephemeris downloaded by another process")
-                    fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-                    lock_file.close()
-                    return load(EPHEMERIDES_FILE)
-
-                # Download ephemeris
-                eph = load(EPHEMERIDES_FILE)
-                fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
-                lock_file.close()
-                return eph
-
-            except IOError:
-                # Another process has the lock - wait
-                echo(f"Waiting for ephemeris download (another process)... {wait_time}s")
-                time.sleep(5)
-                wait_time += 5
-
-                # Check if it's now available
-                if os.path.exists(eph_path):
-                    lock_file.close()
-                    return load(EPHEMERIDES_FILE)
-
-        lock_file.close()
-        raise TimeoutError("Timeout waiting for ephemeris download")
-
-    except Exception as e:
-        # Clean up lock file on error
+                    return open_ephemeris(eph_path)
+                if time.time() >= wait_until:
+                    raise TimeoutError("another process is still downloading the ephemeris")
+                time.sleep(1)
         try:
-            os.remove(lock_path)
-        except:
-            pass
-        raise
+            if os.path.exists(eph_path):
+                echo("Ephemeris downloaded by another process")
+                return open_ephemeris(eph_path)
+            try:
+                failure_marker_age_sec = time.time() - os.stat(failure_marker_path).st_mtime
+            except OSError:
+                failure_marker_age_sec = None
+            if failure_marker_age_sec is not None and 0 <= failure_marker_age_sec < EPHEMERIS_RETRY_SEC:
+                raise ConnectionError("the download of the ephemeris failed a moment ago - not trying again yet")
+            # Whoever holds the lock is the only one downloading here, so any temporary file
+            # of skyfield (de421.bsp.download, .download2, ...) was left by a killed process
+            for leftover in glob.glob(glob.escape(eph_path) + ".download*"):
+                remove_quietly(leftover)
+            previous_socket_timeout = socket.getdefaulttimeout()
+            socket.setdefaulttimeout(EPHEMERIS_STALL_TIMEOUT_SEC)
+            try:
+                eph = open_ephemeris(eph_path)
+            except Exception:
+                try:
+                    with open(failure_marker_path, "w") as failure_marker:
+                        failure_marker.write("%d\n" % int(time.time()))
+                except OSError:
+                    pass
+                for leftover in glob.glob(glob.escape(eph_path) + ".download*"):
+                    remove_quietly(leftover)
+                raise
+            finally:
+                socket.setdefaulttimeout(previous_socket_timeout)
+            remove_quietly(failure_marker_path)
+            return eph
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 def calc_planets(date, lat, lon, ts):
