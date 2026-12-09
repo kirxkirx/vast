@@ -115,14 +115,16 @@ else
 fi
 
 # Check if we have enough disk space to load the data
-FREE_DISK_SPACE_MB=`df -l -P . | tail -n1 | awk '{printf "%.0f",$4/(1024)}'`
+FREE_DISK_SPACE_MB=`df -k -l -P . | tail -n1 | awk '{printf "%.0f",$4/(1024)}'`
 # If we managed to get the disk space info
 if [ $? -eq 0 ];then
- SIZE_OF_DATA_TO_BE_LOADED_MB=`du -s "$REGION_NAME"/ | awk '{printf "%.0f",$1/1024}'`
+ SIZE_OF_DATA_TO_BE_LOADED_MB=`du -sk "$REGION_NAME"/ | awk '{printf "%.0f",$1/1024}'`
  if [ $? -eq 0 ];then
   if [ $FREE_DISK_SPACE_MB -le $SIZE_OF_DATA_TO_BE_LOADED_MB ] && [ $SIZE_OF_DATA_TO_BE_LOADED_MB -ge 0 ] ;then
-   echo "ERROR: not enough disk space to load  $REGION_NAME
-the dataset size is $SIZE_OF_DATA_TO_BE_LOADED_MB MB while only $FREE_DISK_SPACE_MB MB is free on the current disk." 1>&2
+   echo "ERROR: not enough disk space to load $REGION_NAME" >&2
+   awk -v size_mb="$SIZE_OF_DATA_TO_BE_LOADED_MB" -v free_mb="$FREE_DISK_SPACE_MB" 'BEGIN {
+    printf "the dataset size is %.3f GB while only %.3f GB is free on the current disk.\n", size_mb / 1024, free_mb / 1024
+   }' >&2
    exit 1
   fi # if [ $FREE_DISK_SPACE_MB -le $SIZE_OF_DATA_TO_BE_LOADED_MB ];then
  fi # if [ $? -eq 0 ];then

@@ -568,7 +568,7 @@ function remove_test_data_to_save_space() {
  hostname | grep -q 'eridan' 
  if [ $? -ne 0 ];then 
   # Free-up disk space if we run out of it
-  FREE_DISK_SPACE_MB=`df -P . | tail -n1 | awk '{printf "%.0f",$4/(1024)}'`
+  FREE_DISK_SPACE_MB=`df -k -P . | tail -n1 | awk '{printf "%.0f",$4/(1024)}'`
   # If we managed to get the disk space info
   if [ $? -eq 0 ];then
    TEST=`echo "$FREE_DISK_SPACE_MB<4096" | awk -F'<' '{if ( $1 < $2 ) print 1 ;else print 0 }'`
@@ -579,7 +579,9 @@ function remove_test_data_to_save_space() {
     FAILED_TEST_CODES="$FAILED_TEST_CODES DISKSPACE_TEST_ERROR"
    fi
    if [ $TEST -eq 1 ];then
-    echo "WARNING: we are almost out of disk space, only $FREE_DISK_SPACE_MB MB remaining."
+    local free_disk_space_gb
+    free_disk_space_gb=$(awk -v mb="$FREE_DISK_SPACE_MB" 'BEGIN {printf "%.1f", mb / 1024}')
+    echo "WARNING: we are almost out of disk space, only $free_disk_space_gb GB remaining."
     for TEST_DATASET in ../NMW_And1_test_lightcurves_40 ../Gaia16aye_SN ../individual_images_test ../KZ_Her_DSLR_transient_search_test ../M31_ISON_test ../M4_WFC3_F775W_PoD_lightcurves_where_rescale_photometric_errors_fails ../MASTER_test ../only_few_stars ../test_data_photo ../test_exclude_ref_image ../transient_detection_test_Ceres ../NMW_Saturn_test ../NMW_Venus_test ../NMW_find_Chandra_test ../NMW_find_NovaCas_august31_test ../NMW_Sgr9_crash_test ../NMW_Sgr1_NovaSgr20N4_test ../NMW_Aql11_NovaHer21_test ../NMW_Vul2_magnitude_calibration_exit_code_test ../NMW_find_NovaCas21_test ../NMW_Sco6_NovaSgr21N2_test ../NMW_Sgr7_NovaSgr21N1_test ../NMW_find_Mars_test ../tycho2 ../vast_test_lightcurves ../vast_test__dark_flat_flag ../vast_test_ASASSN-19cq ../vast_test_bright_stars_failed_match '../sample space' '../sample_data_compressed' ../NMW_corrupt_calibration_test ../NMW_ATLAS_Mira_in_Ser1 ../DART_Didymos_moving_object_photometry_test ../NMW-STL__find_Neptune_test ../NMW-STL__find_NovaVul24_test ../NMW-STL__RefFrameMatchFail_test ../NMW-STL__STL-11000M__find_huge_comet_test ../NMW-STL__plate_solve_failure_test ../NMW-STL__NovaOph24N1_test ../NMW__NovaOph24N1_test ../NMW_calibration_test ../NMW_Sco6_NovaSgr24N1_test ../NMW__NovaVul24_Stas_test ../NMW_nomatch_test ../TICA_TESS_mag_calibration_failure_test ../TICA_TESS__find_NovaVul24_test ../KGO_RC600_NCas2021_test ../NMW-STL__find_NovaVul24_lacosmic_test ../NMW__NovaVul24_Stas_lacosmic_test ../NMW__NovaOph24N1_lacosmic_test ../NMW_calibration_lacosmic_test ../NMW-STL__find_Neptune_lacosmic_test ../NMW-STL__RefFrameMatchFail_lacosmic_test ../NMW-STL__STL-11000M__find_huge_comet_lacosmic_test ../NMW-STL__plate_solve_failure_lacosmic_test ../NMW-STL__NovaOph24N1_lacosmic_test ../NMW-TexasTech__Aur-02-Q2b1x1 ../NMW-TexasTech__Cas-04_platesolve_failure_test ../NMW-TexasTech__Aql-03-Q1b1x1_test ../NMW-TexasTech__Cas02_RA0_plate_solve_test ../NMW-TexasTech__Cas-04-Q2b1x1_TANonly_platesolve_test ../NMW-TexasTech__Cyg-05-Q1b1x1_SIP_settle_test ../NMW-TexasTech__Her-09-Q1b1x1_small_radius_test ../NMW-TexasTech__Her-09-Q1b1x1_valid_sip_test ../NMW-TexasTech__Sgr-04-Q1b1x1_nova_test ../NMW-TexasTech__Sgr-04-Q1b1x1_nova_calibrated_test ../NMW-TexasTech__closed_roof_test ../SIP_refit_policy_test ;do
      # Simple safety thing
      TEST=`echo "$TEST_DATASET" | grep -c '\.\.'`
@@ -608,7 +610,7 @@ function check_if_enough_disk_space_for_tests() {
  hostname | grep -q 'eridan' 
  if [ $? -ne 0 ];then 
   # Check free disk space
-  FREE_DISK_SPACE_MB=`df -P . | tail -n1 | awk '{printf "%.0f",$4/(1024)}'`
+  FREE_DISK_SPACE_MB=`df -k -P . | tail -n1 | awk '{printf "%.0f",$4/(1024)}'`
   # If we managed to get the disk space info
   if [ $? -eq 0 ];then
    TEST=`echo "$FREE_DISK_SPACE_MB<2048" | awk -F'<' '{if ( $1 < $2 ) print 1 ;else print 0 }'`
@@ -621,7 +623,9 @@ function check_if_enough_disk_space_for_tests() {
     return 0
    fi
    if [ $TEST -eq 1 ];then
-    echo "ERROR: we are almost out of disk space, only $FREE_DISK_SPACE_MB MB remaining - CANCEL TEST" 
+    local free_disk_space_gb
+    free_disk_space_gb=$(awk -v mb="$FREE_DISK_SPACE_MB" 'BEGIN {printf "%.1f", mb / 1024}')
+    echo "ERROR: we are almost out of disk space, only $free_disk_space_gb GB remaining - CANCEL TEST"
     return 1
    fi # if [ $FREE_DISK_SPACE_MB -lt 1024 ];then
   fi # if [ $? -eq 0 ];then
