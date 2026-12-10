@@ -16412,7 +16412,8 @@ fi
 THIS_TEST_START_UNIXSEC=$(date +%s)
 echo -n "Astrometry output safety test: " >> vast_test_report.txt
 if util/examples/test_astrometry_safety.sh > "astrometry_safety_$$.log" 2>&1 &&
-   util/examples/test_wcs_quality_retry.sh >> "astrometry_safety_$$.log" 2>&1 ;then
+   util/examples/test_wcs_quality_retry.sh >> "astrometry_safety_$$.log" 2>&1 &&
+   util/examples/test_magnitude_calibration_catalog.sh >> "astrometry_safety_$$.log" 2>&1 ;then
  echo "Astrometry output safety test PASSED"
  echo "PASSED" >> vast_test_report.txt
 else

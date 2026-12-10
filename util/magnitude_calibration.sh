@@ -7,19 +7,60 @@ LANGUAGE=C
 export LANGUAGE LC_ALL
 #################################
 
-# Use this same selection for the C-band candidate count and calibration.
-# UCAC5 currently supplies zero magnitude errors; zero is valid here and is
-# combined with the measured lightcurve scatter below. A zero magnitude is
-# the missing-match sentinel in columns 11/12 of the exported catalog.
+# Each band occupies a magnitude/error pair in the match catalog. A zero
+# magnitude means no match. A zero error is valid (usual for UCAC5 C).
+# In check mode, stop at the first usable pair, before light-curve vetting.
 function select_ucac5_calibration_candidates {
- awk '
+ awk -v mag_col="${2:-11}" -v mode="${3:-list}" '
+ BEGIN { err_col = mag_col + 1 }
  function finite_number(s) {
   return s ~ /^[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$/ && s+0 < 1e100 && s+0 > -1e100
  }
- NF >= 12 && $1 ~ /^[0-9]+$/ && $1 > 0 && finite_number($8) && finite_number($11) && $11+0 != 0 && finite_number($12) && $12+0 >= 0 {
-  printf "out%05d.dat %f %f %f\n", $1, $8, $11, $12
- }' "$1"
+ NF >= err_col && $1 ~ /^[0-9]+$/ && $1 > 0 && finite_number($8) &&
+   finite_number($mag_col) && $mag_col+0 != 0 && finite_number($err_col) && $err_col+0 >= 0 {
+  if (mode == "check") { found=1; exit }
+  printf "out%05d.dat %f %f %f\n", $1, $8, $mag_col, $err_col
+ }
+ END { if (mode == "check" && !found) exit 1 }' "$1"
 }
+
+# Keep the current catalog available to astrometry and other bands during a
+# refresh. Publish the replacement only after the requested band is usable.
+ensure_reference_image_catalog() (
+ local catalog="$1" image="$2" band="$3" column="$4"
+ local output="$catalog" status
+ local -a solver_options=()
+
+ if [ -s "$catalog" ] && select_ucac5_calibration_candidates "$catalog" "$column" check; then
+  return 0
+ fi
+ if [ "$band" != C ] && [ "${FORCED_PHOTOMETRY_CALIBRATION_METHOD:-}" = tycho2 ]; then
+  echo "ERROR: No usable $band magnitudes in $catalog. FORCED_PHOTOMETRY_CALIBRATION_METHOD=tycho2 disables the photometric catalog lookup." >&2
+  return 1
+ fi
+
+ if [ -s "$catalog" ]; then
+  echo "No usable $band magnitudes in $catalog. Rebuilding the reference-image match catalog." >&2
+  output=$(mktemp "${catalog}.XXXXXX") || return 1
+  trap 'rm -f -- "$output"' EXIT
+  trap 'exit 1' HUP INT TERM
+  # The solver preserves the permissions of its output file.
+  cp -p -- "$catalog" "$output" || return 1
+  solver_options=(--output_catalog "$output")
+ fi
+ util/solve_plate_with_UCAC5 "${solver_options[@]}" "$image" || {
+  status=$?
+  echo "ERROR: util/solve_plate_with_UCAC5 failed for $image (exit $status)." >&2
+  return 1
+ }
+ if [ ! -s "$output" ] || ! select_ucac5_calibration_candidates "$output" "$column" check; then
+  echo "ERROR: The plate solver produced no usable $band magnitudes for $image." >&2
+  return 1
+ fi
+ if [ "$output" != "$catalog" ]; then
+  mv -f -- "$output" "$catalog" || return 1
+ fi
+)
 
 if [ -f calib.txt ];then
  rm -f calib.txt
@@ -41,31 +82,22 @@ Opening the reference image..."
   exit 1
  fi
 else
- # Magnitude calibration for BVRIri bands using APASS magnitudes
  BAND="$1"
  case "$BAND" in
- "C")
- ;;
- "B")
- ;;
- "V")
- ;;
- "R"|"Rc")
- ;;
- "I"|"Ic")
- ;;
- "r"|"SR")
- ;;
- "i"|"SI")
- ;;
- "g"|"SG")
- ;;
+ "C")      MAG_COLUMN=11 ;;
+ "B")      MAG_COLUMN=13 ;;
+ "V")      MAG_COLUMN=15 ;;
+ "r"|"SR") MAG_COLUMN=17 ;;
+ "i"|"SI") MAG_COLUMN=19 ;;
+ "R"|"Rc") MAG_COLUMN=21 ;;
+ "I"|"Ic") MAG_COLUMN=23 ;;
+ "g"|"SG") MAG_COLUMN=25 ;;
  *) 
   echo "ERROR: unknown band $BAND"
   exit 1
  esac
  
- echo "Performing automatic magnitude calibration using $BAND APASS magnitudes."
+ echo "Performing automatic magnitude calibration in band $BAND."
  
  if [ ! -f vast_summary.log ];then
   echo "ERROR: cannot find vast_summary.log file!"
@@ -80,366 +112,51 @@ else
  
  REFERENCE_IMAGE=$(grep "Ref.  image: " vast_summary.log  |awk '{print $6}')
 
- # Test if the original image is already a calibrated one
- # (Test by checking the file name)
- TEST_SUBSTRING=$(basename $REFERENCE_IMAGE)
- TEST_SUBSTRING="${TEST_SUBSTRING:0:4}"
- #TEST_SUBSTRING=`expr substr $TEST_SUBSTRING  1 4`
- if [ "$TEST_SUBSTRING" = "wcs_" ];then
-  UCAC5_REFERENCE_IMAGE_MATCH_FILE=$(basename $REFERENCE_IMAGE).wcscat.ucac5
- else
-  UCAC5_REFERENCE_IMAGE_MATCH_FILE=wcs_$(basename $REFERENCE_IMAGE).wcscat.ucac5
- fi
- # if the output catalog file is present and is not empty
- if [ ! -s "$UCAC5_REFERENCE_IMAGE_MATCH_FILE" ];then
-  # The following may fail both because the image canot be solved and becasue the phtometric/astrometric catalogs cannot be accessed
-  if ! util/solve_plate_with_UCAC5 $REFERENCE_IMAGE ;then
-   echo "EXIT CODE $? for 'util/solve_plate_with_UCAC5 $REFERENCE_IMAGE'"
-   echo "Sorry, the reference image could not be solved... :("
-   exit 1
-  fi
- fi
- # yeah, I know: util/solve_plate_with_UCAC5 is supposed to either produce a correct 
- # output file of fail. But still, let's check that.
- # ERROR check (just in case)
- if [ ! -f $UCAC5_REFERENCE_IMAGE_MATCH_FILE ];then
-  echo "ERROR in $0: cannot find file $UCAC5_REFERENCE_IMAGE_MATCH_FILE" 1>&2
-  exit 1
- fi
- if [ ! -s $UCAC5_REFERENCE_IMAGE_MATCH_FILE ];then
-  echo "ERROR in $0: empty file $UCAC5_REFERENCE_IMAGE_MATCH_FILE" 1>&2
-  exit 1
- fi
+ # Match the plate solver's filename for plain, wcs_-prefixed and fpacked images.
+ REFERENCE_BASENAME=${REFERENCE_IMAGE##*/}
+ REFERENCE_BASENAME=${REFERENCE_BASENAME%.fz}
+ UCAC5_REFERENCE_IMAGE_MATCH_FILE="wcs_${REFERENCE_BASENAME#wcs_}.wcscat.ucac5"
+ ensure_reference_image_catalog "$UCAC5_REFERENCE_IMAGE_MATCH_FILE" "$REFERENCE_IMAGE" "$BAND" "$MAG_COLUMN" || exit 1
 
- # Parse the catalog match file
- case "$BAND" in
- "C")
-  N_COMP_STARS=$(select_ucac5_calibration_candidates "$UCAC5_REFERENCE_IMAGE_MATCH_FILE" | wc -l)
-  export N_COMP_STARS
-  select_ucac5_calibration_candidates "$UCAC5_REFERENCE_IMAGE_MATCH_FILE" | while read -r OUTDATFILE A B C ;do
-   # strict variability check only if we have many comparison stars
-   # The likely-constant-star list is written by lib/index_vs_mag, which
-   # transient-mode runs skip (VAST_SKIP_INDEX_VS_MAG in util/nopgplot.sh);
-   # apply the strict constant-star vetting only when the list exists -
-   # the vast_autocandidates.log and vast_lightcurve_statistics.log checks
-   # below plus the robust zero-point fit still guard the calibration.
-   if [ $N_COMP_STARS -gt 100 ] && [ -s vast_list_of_likely_constant_stars.log ];then
-    # Check if this star is constant
-    grep -q "$OUTDATFILE" vast_list_of_likely_constant_stars.log
-    if [ $? -ne 0 ];then
-     continue
-    fi
-   fi
-   # Check if this star not variable
-   grep -q "$OUTDATFILE" vast_autocandidates.log
-   if [ $? -eq 0 ];then
-    continue
-   fi
-   # Check if this star is good enough to be listed in vast_lightcurve_statistics.log (useful if we did not check vast_list_of_likely_constant_stars.log )
-   grep -q "$OUTDATFILE" vast_lightcurve_statistics.log
+ if [ "$BAND" = C ]; then
+  N_COMP_STARS=$(select_ucac5_calibration_candidates "$UCAC5_REFERENCE_IMAGE_MATCH_FILE" "$MAG_COLUMN" | wc -l)
+ else
+  # Preserve the standard-band count used to enable strict variability vetting.
+  N_COMP_STARS=$(select_ucac5_calibration_candidates "$UCAC5_REFERENCE_IMAGE_MATCH_FILE" "$MAG_COLUMN" | grep -v '0.000000' | wc -l)
+ fi
+ export N_COMP_STARS
+ select_ucac5_calibration_candidates "$UCAC5_REFERENCE_IMAGE_MATCH_FILE" "$MAG_COLUMN" | while read -r OUTDATFILE _ CATALOG_MAG CATALOG_ERROR ;do
+  # strict variability check only if we have many comparison stars
+  # The likely-constant-star list is written by lib/index_vs_mag, which
+  # transient-mode runs skip (VAST_SKIP_INDEX_VS_MAG in util/nopgplot.sh);
+  # apply the strict constant-star vetting only when the list exists -
+  # the vast_autocandidates.log and vast_lightcurve_statistics.log checks
+  # below plus the robust zero-point fit still guard the calibration.
+  if [ "$N_COMP_STARS" -gt 100 ] && [ -s vast_list_of_likely_constant_stars.log ];then
+   # Check if this star is constant
+   grep -q "$OUTDATFILE" vast_list_of_likely_constant_stars.log
    if [ $? -ne 0 ];then
     continue
    fi
-   # Replace the magnitude and error measured at this image with the median mag and scatter from all images
-   MEDIAN_MAG_AND_SCATTER=$(grep "$OUTDATFILE" vast_lightcurve_statistics.log | awk '{print $1" "$2}')
-   MEDIAN_MAG=$(echo $MEDIAN_MAG_AND_SCATTER | awk '{print $1}')
-   SCATTER=$(echo $MEDIAN_MAG_AND_SCATTER | awk '{print $2}')
-   COMBINED_ERROR=$(echo "$SCATTER $C" | awk '{print sqrt($1*$1+$2*$2)}')
-   # Write output
-   echo "$MEDIAN_MAG  $B  $COMBINED_ERROR"
-  done | sort -n > calib.txt
- ;;
- "B")
-  export N_COMP_STARS=$(cat $UCAC5_REFERENCE_IMAGE_MATCH_FILE | awk '{printf "out%05d.dat %f %f %f \n", $1, $8,$13,$14}' | grep -v '0.000000' | wc -l)
-  cat $UCAC5_REFERENCE_IMAGE_MATCH_FILE | awk '{printf "out%05d.dat %f %f %f \n", $1, $8,$13,$14}' | while read OUTDATFILE A B C ;do 
-   if [ -z $C ];then
-    continue
-   fi
-   if [ "$B" == "0.000000" ];then
-    continue
-   fi
-   # strict variability check only if we have many comparison stars
-   # The likely-constant-star list is written by lib/index_vs_mag, which
-   # transient-mode runs skip (VAST_SKIP_INDEX_VS_MAG in util/nopgplot.sh);
-   # apply the strict constant-star vetting only when the list exists -
-   # the vast_autocandidates.log and vast_lightcurve_statistics.log checks
-   # below plus the robust zero-point fit still guard the calibration.
-   if [ $N_COMP_STARS -gt 100 ] && [ -s vast_list_of_likely_constant_stars.log ];then
-    # Check if this star is constant
-    grep -q "$OUTDATFILE" vast_list_of_likely_constant_stars.log
-    if [ $? -ne 0 ];then
-     continue
-    fi
-   fi
-   # Check if this star not variable
-   grep -q "$OUTDATFILE" vast_autocandidates.log
-   if [ $? -eq 0 ];then
-    continue
-   fi
-   # Check if this star is good enough to be listed in vast_lightcurve_statistics.log (useful if we did not check vast_list_of_likely_constant_stars.log )
-   grep -q "$OUTDATFILE" vast_lightcurve_statistics.log
-   if [ $? -ne 0 ];then
-    continue
-   fi
-   # Replace the magnitude and error measured at this image with the median mag and scatter from all images
-   MEDIAN_MAG_AND_SCATTER=$(grep "$OUTDATFILE" vast_lightcurve_statistics.log | awk '{print $1" "$2}')
-   MEDIAN_MAG=$(echo $MEDIAN_MAG_AND_SCATTER | awk '{print $1}')
-   SCATTER=$(echo $MEDIAN_MAG_AND_SCATTER | awk '{print $2}')
-   COMBINED_ERROR=$(echo "$SCATTER $C" | awk '{print sqrt($1*$1+$2*$2)}')
-   # Write output
-   echo "$MEDIAN_MAG  $B  $COMBINED_ERROR"
-  done | sort -n > calib.txt
- ;;
- "V")
-  export N_COMP_STARS=$(cat $UCAC5_REFERENCE_IMAGE_MATCH_FILE | awk '{printf "out%05d.dat %f %f %f \n", $1, $8,$15,$16}' | grep -v '0.000000' | wc -l)
-  cat $UCAC5_REFERENCE_IMAGE_MATCH_FILE | awk '{printf "out%05d.dat %f %f %f \n", $1, $8,$15,$16}' | while read OUTDATFILE A B C ;do 
-   if [ -z $C ];then
-    continue
-   fi
-   if [ "$B" == "0.000000" ];then
-    continue
-   fi
-   # strict variability check only if we have many comparison stars
-   # The likely-constant-star list is written by lib/index_vs_mag, which
-   # transient-mode runs skip (VAST_SKIP_INDEX_VS_MAG in util/nopgplot.sh);
-   # apply the strict constant-star vetting only when the list exists -
-   # the vast_autocandidates.log and vast_lightcurve_statistics.log checks
-   # below plus the robust zero-point fit still guard the calibration.
-   if [ $N_COMP_STARS -gt 100 ] && [ -s vast_list_of_likely_constant_stars.log ];then
-    # Check if this star is constant
-    grep -q "$OUTDATFILE" vast_list_of_likely_constant_stars.log
-    if [ $? -ne 0 ];then
-     continue
-    fi
-   fi
-   # Check if this star not variable
-   grep -q "$OUTDATFILE" vast_autocandidates.log
-   if [ $? -eq 0 ];then
-    continue
-   fi
-   # Check if this star is good enough to be listed in vast_lightcurve_statistics.log (useful if we did not check vast_list_of_likely_constant_stars.log )
-   grep -q "$OUTDATFILE" vast_lightcurve_statistics.log
-   if [ $? -ne 0 ];then
-    continue
-   fi
-   # Replace the magnitude and error measured at this image with the median mag and scatter from all images
-   MEDIAN_MAG_AND_SCATTER=$(grep "$OUTDATFILE" vast_lightcurve_statistics.log | awk '{print $1" "$2}')
-   MEDIAN_MAG=$(echo $MEDIAN_MAG_AND_SCATTER | awk '{print $1}')
-   SCATTER=$(echo $MEDIAN_MAG_AND_SCATTER | awk '{print $2}')
-   COMBINED_ERROR=$(echo "$SCATTER $C" | awk '{print sqrt($1*$1+$2*$2)}')
-   # Write output
-   echo "$MEDIAN_MAG  $B  $COMBINED_ERROR"
-  done | sort -n > calib.txt
- ;;
- "r"|"SR")
-  export N_COMP_STARS=$(cat $UCAC5_REFERENCE_IMAGE_MATCH_FILE | awk '{printf "out%05d.dat %f %f %f \n", $1, $8,$17,$18}' | grep -v '0.000000' | wc -l)
-  cat $UCAC5_REFERENCE_IMAGE_MATCH_FILE | awk '{printf "out%05d.dat %f %f %f \n", $1, $8,$17,$18}' | while read OUTDATFILE A B C ;do 
-   if [ -z $C ];then
-    continue
-   fi
-   if [ "$B" == "0.000000" ];then
-    continue
-   fi
-   # strict variability check only if we have many comparison stars
-   # The likely-constant-star list is written by lib/index_vs_mag, which
-   # transient-mode runs skip (VAST_SKIP_INDEX_VS_MAG in util/nopgplot.sh);
-   # apply the strict constant-star vetting only when the list exists -
-   # the vast_autocandidates.log and vast_lightcurve_statistics.log checks
-   # below plus the robust zero-point fit still guard the calibration.
-   if [ $N_COMP_STARS -gt 100 ] && [ -s vast_list_of_likely_constant_stars.log ];then
-    # Check if this star is constant
-    grep -q "$OUTDATFILE" vast_list_of_likely_constant_stars.log
-    if [ $? -ne 0 ];then
-     continue
-    fi
-   fi
-   # Check if this star not variable
-   grep -q "$OUTDATFILE" vast_autocandidates.log
-   if [ $? -eq 0 ];then
-    continue
-   fi
-   # Check if this star is good enough to be listed in vast_lightcurve_statistics.log (useful if we did not check vast_list_of_likely_constant_stars.log )
-   grep -q "$OUTDATFILE" vast_lightcurve_statistics.log
-   if [ $? -ne 0 ];then
-    continue
-   fi
-   # Replace the magnitude and error measured at this image with the median mag and scatter from all images
-   MEDIAN_MAG_AND_SCATTER=$(grep "$OUTDATFILE" vast_lightcurve_statistics.log | awk '{print $1" "$2}')
-   MEDIAN_MAG=$(echo $MEDIAN_MAG_AND_SCATTER | awk '{print $1}')
-   SCATTER=$(echo $MEDIAN_MAG_AND_SCATTER | awk '{print $2}')
-   COMBINED_ERROR=$(echo "$SCATTER $C" | awk '{print sqrt($1*$1+$2*$2)}')
-   # Write output
-   echo "$MEDIAN_MAG  $B  $COMBINED_ERROR"
-  done | sort -n > calib.txt
- ;;
- "i"|"SI")
-  export N_COMP_STARS=$(cat $UCAC5_REFERENCE_IMAGE_MATCH_FILE | awk '{printf "out%05d.dat %f %f %f \n", $1, $8,$19,$20}' | grep -v '0.000000' | wc -l)
-  cat $UCAC5_REFERENCE_IMAGE_MATCH_FILE | awk '{printf "out%05d.dat %f %f %f \n", $1, $8,$19,$20}' | while read OUTDATFILE A B C ;do 
-   if [ -z $C ];then
-    continue
-   fi
-   if [ "$B" == "0.000000" ];then
-    continue
-   fi
-   # strict variability check only if we have many comparison stars
-   # The likely-constant-star list is written by lib/index_vs_mag, which
-   # transient-mode runs skip (VAST_SKIP_INDEX_VS_MAG in util/nopgplot.sh);
-   # apply the strict constant-star vetting only when the list exists -
-   # the vast_autocandidates.log and vast_lightcurve_statistics.log checks
-   # below plus the robust zero-point fit still guard the calibration.
-   if [ $N_COMP_STARS -gt 100 ] && [ -s vast_list_of_likely_constant_stars.log ];then
-    # Check if this star is constant
-    grep -q "$OUTDATFILE" vast_list_of_likely_constant_stars.log
-    if [ $? -ne 0 ];then
-     continue
-    fi
-   fi
-   # Check if this star not variable
-   grep -q "$OUTDATFILE" vast_autocandidates.log
-   if [ $? -eq 0 ];then
-    continue
-   fi
-   # Check if this star is good enough to be listed in vast_lightcurve_statistics.log (useful if we did not check vast_list_of_likely_constant_stars.log )
-   grep -q "$OUTDATFILE" vast_lightcurve_statistics.log
-   if [ $? -ne 0 ];then
-    continue
-   fi
-   # Replace the magnitude and error measured at this image with the median mag and scatter from all images
-   MEDIAN_MAG_AND_SCATTER=$(grep "$OUTDATFILE" vast_lightcurve_statistics.log | awk '{print $1" "$2}')
-   MEDIAN_MAG=$(echo $MEDIAN_MAG_AND_SCATTER | awk '{print $1}')
-   SCATTER=$(echo $MEDIAN_MAG_AND_SCATTER | awk '{print $2}')
-   COMBINED_ERROR=$(echo "$SCATTER $C" | awk '{print sqrt($1*$1+$2*$2)}')
-   # Write output
-   echo "$MEDIAN_MAG  $B  $COMBINED_ERROR"
-  done | sort -n > calib.txt
- ;;
- "R"|"Rc")
-  export N_COMP_STARS=$(cat $UCAC5_REFERENCE_IMAGE_MATCH_FILE | awk '{printf "out%05d.dat %f %f %f \n", $1, $8,$21,$22}' | grep -v '0.000000' | wc -l)
-  cat $UCAC5_REFERENCE_IMAGE_MATCH_FILE | awk '{printf "out%05d.dat %f %f %f \n", $1, $8,$21,$22}' | while read OUTDATFILE A B C ;do 
-   if [ -z $C ];then
-    continue
-   fi
-   if [ "$B" == "0.000000" ];then
-    continue
-   fi
-   # strict variability check only if we have many comparison stars
-   # The likely-constant-star list is written by lib/index_vs_mag, which
-   # transient-mode runs skip (VAST_SKIP_INDEX_VS_MAG in util/nopgplot.sh);
-   # apply the strict constant-star vetting only when the list exists -
-   # the vast_autocandidates.log and vast_lightcurve_statistics.log checks
-   # below plus the robust zero-point fit still guard the calibration.
-   if [ $N_COMP_STARS -gt 100 ] && [ -s vast_list_of_likely_constant_stars.log ];then
-    # Check if this star is constant
-    grep -q "$OUTDATFILE" vast_list_of_likely_constant_stars.log
-    if [ $? -ne 0 ];then
-     continue
-    fi
-   fi
-   # Check if this star not variable
-   grep -q "$OUTDATFILE" vast_autocandidates.log
-   if [ $? -eq 0 ];then
-    continue
-   fi
-   # Check if this star is good enough to be listed in vast_lightcurve_statistics.log (useful if we did not check vast_list_of_likely_constant_stars.log )
-   grep -q "$OUTDATFILE" vast_lightcurve_statistics.log
-   if [ $? -ne 0 ];then
-    continue
-   fi
-   # Replace the magnitude and error measured at this image with the median mag and scatter from all images
-   MEDIAN_MAG_AND_SCATTER=$(grep "$OUTDATFILE" vast_lightcurve_statistics.log | awk '{print $1" "$2}')
-   MEDIAN_MAG=$(echo $MEDIAN_MAG_AND_SCATTER | awk '{print $1}')
-   SCATTER=$(echo $MEDIAN_MAG_AND_SCATTER | awk '{print $2}')
-   COMBINED_ERROR=$(echo "$SCATTER $C" | awk '{print sqrt($1*$1+$2*$2)}')
-   # Write output
-   echo "$MEDIAN_MAG  $B  $COMBINED_ERROR"
-  done | sort -n > calib.txt
- ;;
- "I"|"Ic")
-  export N_COMP_STARS=$(cat $UCAC5_REFERENCE_IMAGE_MATCH_FILE | awk '{printf "out%05d.dat %f %f %f \n", $1, $8,$23,$24}' | grep -v '0.000000' | wc -l)
-  cat $UCAC5_REFERENCE_IMAGE_MATCH_FILE | awk '{printf "out%05d.dat %f %f %f \n", $1, $8,$23,$24}' | while read OUTDATFILE A B C ;do 
-   if [ -z $C ];then
-    continue
-   fi
-   if [ "$B" == "0.000000" ];then
-    continue
-   fi
-   # strict variability check only if we have many comparison stars
-   # The likely-constant-star list is written by lib/index_vs_mag, which
-   # transient-mode runs skip (VAST_SKIP_INDEX_VS_MAG in util/nopgplot.sh);
-   # apply the strict constant-star vetting only when the list exists -
-   # the vast_autocandidates.log and vast_lightcurve_statistics.log checks
-   # below plus the robust zero-point fit still guard the calibration.
-   if [ $N_COMP_STARS -gt 100 ] && [ -s vast_list_of_likely_constant_stars.log ];then
-    # Check if this star is constant
-    grep -q "$OUTDATFILE" vast_list_of_likely_constant_stars.log
-    if [ $? -ne 0 ];then
-     continue
-    fi
-   fi
-   # Check if this star not variable
-   grep -q "$OUTDATFILE" vast_autocandidates.log
-   if [ $? -eq 0 ];then
-    continue
-   fi
-   # Check if this star is good enough to be listed in vast_lightcurve_statistics.log (useful if we did not check vast_list_of_likely_constant_stars.log )
-   grep -q "$OUTDATFILE" vast_lightcurve_statistics.log
-   if [ $? -ne 0 ];then
-    continue
-   fi
-   # Replace the magnitude and error measured at this image with the median mag and scatter from all images
-   MEDIAN_MAG_AND_SCATTER=$(grep "$OUTDATFILE" vast_lightcurve_statistics.log | awk '{print $1" "$2}')
-   MEDIAN_MAG=$(echo $MEDIAN_MAG_AND_SCATTER | awk '{print $1}')
-   SCATTER=$(echo $MEDIAN_MAG_AND_SCATTER | awk '{print $2}')
-   COMBINED_ERROR=$(echo "$SCATTER $C" | awk '{print sqrt($1*$1+$2*$2)}')
-   # Write output
-   echo "$MEDIAN_MAG  $B  $COMBINED_ERROR"
-  done | sort -n > calib.txt
- ;;
- "g"|"SG")
-  export N_COMP_STARS=$(cat $UCAC5_REFERENCE_IMAGE_MATCH_FILE | awk '{printf "out%05d.dat %f %f %f \n", $1, $8,$25,$26}' | grep -v '0.000000' | wc -l)
-  cat $UCAC5_REFERENCE_IMAGE_MATCH_FILE | awk '{printf "out%05d.dat %f %f %f \n", $1, $8,$25,$26}' | while read OUTDATFILE A B C ;do 
-   if [ -z $C ];then
-    continue
-   fi
-   if [ "$B" == "0.000000" ];then
-    continue
-   fi
-   # strict variability check only if we have many comparison stars
-   # The likely-constant-star list is written by lib/index_vs_mag, which
-   # transient-mode runs skip (VAST_SKIP_INDEX_VS_MAG in util/nopgplot.sh);
-   # apply the strict constant-star vetting only when the list exists -
-   # the vast_autocandidates.log and vast_lightcurve_statistics.log checks
-   # below plus the robust zero-point fit still guard the calibration.
-   if [ $N_COMP_STARS -gt 100 ] && [ -s vast_list_of_likely_constant_stars.log ];then
-    # Check if this star is constant
-    grep -q "$OUTDATFILE" vast_list_of_likely_constant_stars.log
-    if [ $? -ne 0 ];then
-     continue
-    fi
-   fi
-   # Check if this star not variable
-   grep -q "$OUTDATFILE" vast_autocandidates.log
-   if [ $? -eq 0 ];then
-    continue
-   fi
-   # Check if this star is good enough to be listed in vast_lightcurve_statistics.log (useful if we did not check vast_list_of_likely_constant_stars.log )
-   grep -q "$OUTDATFILE" vast_lightcurve_statistics.log
-   if [ $? -ne 0 ];then
-    continue
-   fi
-   # Replace the magnitude and error measured at this image with the median mag and scatter from all images
-   MEDIAN_MAG_AND_SCATTER=$(grep "$OUTDATFILE" vast_lightcurve_statistics.log | awk '{print $1" "$2}')
-   MEDIAN_MAG=$(echo $MEDIAN_MAG_AND_SCATTER | awk '{print $1}')
-   SCATTER=$(echo $MEDIAN_MAG_AND_SCATTER | awk '{print $2}')
-   COMBINED_ERROR=$(echo "$SCATTER $C" | awk '{print sqrt($1*$1+$2*$2)}')
-   # Write output
-   echo "$MEDIAN_MAG  $B  $COMBINED_ERROR"
-  done | sort -n > calib.txt
- ;;
- *) 
-  echo "ERROR: unknown band $BAND"
-  exit 1
- esac
+  fi
+  # Check if this star not variable
+  grep -q "$OUTDATFILE" vast_autocandidates.log
+  if [ $? -eq 0 ];then
+   continue
+  fi
+  # Check if this star is good enough to be listed in vast_lightcurve_statistics.log (useful if we did not check vast_list_of_likely_constant_stars.log )
+  grep -q "$OUTDATFILE" vast_lightcurve_statistics.log
+  if [ $? -ne 0 ];then
+   continue
+  fi
+  # Replace the magnitude and error measured at this image with the median mag and scatter from all images
+  MEDIAN_MAG_AND_SCATTER=$(grep "$OUTDATFILE" vast_lightcurve_statistics.log | awk '{print $1" "$2}')
+  MEDIAN_MAG=$(echo $MEDIAN_MAG_AND_SCATTER | awk '{print $1}')
+  SCATTER=$(echo $MEDIAN_MAG_AND_SCATTER | awk '{print $2}')
+  COMBINED_ERROR=$(echo "$SCATTER $CATALOG_ERROR" | awk '{print sqrt($1*$1+$2*$2)}')
+  # Write output
+  echo "$MEDIAN_MAG  $CATALOG_MAG  $COMBINED_ERROR"
+ done | sort -n > calib.txt
 
 fi
 

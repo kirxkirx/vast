@@ -610,16 +610,22 @@ fi
 # Run the plate solver on the test image with the stand-in for curl, without the cache of the
 # fetcher unless VAST_FIELD_CATALOG_CACHE_DIR is set by the caller
 # $1 - a name of the run for its log file $WORK_DIR/solver_<name>.log and the copy of its output
-# catalog $WORK_DIR/catalog_<name>.txt
+# catalog $WORK_DIR/catalog_<name>.txt. An optional $2 requests a fresh catalog at a
+# separate path, while leaving the usual match catalog in place.
 # Sets SOLVER_EXIT_CODE
 run_solver() {
- rm -f "$SOLVER_CATALOG" "$WORK_DIR/vizier_list_length.txt"
+ local match_catalog="${2:-$SOLVER_CATALOG}"
+ local -a output_option=()
+ if [ -n "${2:-}" ];then
+  output_option=(--output_catalog "$match_catalog")
+ fi
+ rm -f "$match_catalog" "$WORK_DIR/vizier_list_length.txt"
  : > "$WORK_DIR/requests.log"
  # VIZIER_MIRROR_RECORD_ONLY=yes: lib/choose_vizier_mirror.sh names a mirror without asking
  # one, and without recording what the stand-in would have told it
- VAST_FIELD_CATALOG_CACHE_DIR="${VAST_FIELD_CATALOG_CACHE_DIR:-none}" VAST_FIELD_CATALOG_RETRY_PAUSE_SEC=0 VIZIER_MIRROR_RECORD_ONLY=yes PATH="$WORK_DIR/bin:$PATH" util/solve_plate_with_UCAC5 "$SOLVER_IMAGE_DIR/$SOLVER_IMAGE_NAME" > "$WORK_DIR/solver_$1.log" 2>&1
+ VAST_FIELD_CATALOG_CACHE_DIR="${VAST_FIELD_CATALOG_CACHE_DIR:-none}" VAST_FIELD_CATALOG_RETRY_PAUSE_SEC=0 VIZIER_MIRROR_RECORD_ONLY=yes PATH="$WORK_DIR/bin:$PATH" util/solve_plate_with_UCAC5 "${output_option[@]}" "$SOLVER_IMAGE_DIR/$SOLVER_IMAGE_NAME" > "$WORK_DIR/solver_$1.log" 2>&1
  SOLVER_EXIT_CODE=$?
- cp "$SOLVER_CATALOG" "$WORK_DIR/catalog_$1.txt" 2>/dev/null
+ cp "$match_catalog" "$WORK_DIR/catalog_$1.txt" 2>/dev/null
 }
 show_solver_run() {
  echo " the requests of the run $1: $(requests_merged)"
@@ -976,10 +982,16 @@ if [ -z "$SOLVER_PART_SKIP_REASON" ];then
  echo "Plate solver runs: the cache"
  mkdir -p "$WORK_DIR/solver_cache"
  VAST_FIELD_CATALOG_CACHE_DIR="$WORK_DIR/solver_cache" run_solver apass_cache1
- VAST_FIELD_CATALOG_CACHE_DIR="$WORK_DIR/solver_cache" run_solver apass_cache2
- if [ "$(number_of_requests)" != "0" ] || ! cmp -s "$WORK_DIR/catalog_apass_cache2.txt" "$WORK_DIR/catalog_apass_esa.txt" ;then
+ # Recreate the state after an outage. The field table is now locally available,
+ # but the normal match catalog is long enough to pass the solver's astrometry check.
+ cp "$WORK_DIR/catalog_discover.txt" "$SOLVER_CATALOG"
+ VAST_FIELD_CATALOG_CACHE_DIR="$WORK_DIR/solver_cache" run_solver apass_cache2 "$WORK_DIR/refreshed.ucac5"
+ if [ "$SOLVER_EXIT_CODE" -ne 0 ] || [ "$(number_of_requests)" != "0" ] || ! cmp -s "$WORK_DIR/catalog_apass_cache2.txt" "$WORK_DIR/catalog_apass_esa.txt" ;then
   fail PHOTFIELDCAT161 "the second run on the field did not use the cached table, or got other photometry (requests $(requests_merged))"
   show_solver_run apass_cache2
+ fi
+ if ! cmp -s "$SOLVER_CATALOG" "$WORK_DIR/catalog_discover.txt" ;then
+  fail PHOTFIELDCAT162 "writing a separate match catalog changed the original astrometry-only catalog"
  fi
 
  if grep -q '^UNEXPECTED' "$WORK_DIR/requests.log" ;then
