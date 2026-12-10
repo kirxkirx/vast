@@ -1,4 +1,29 @@
-XX XXX XXXX: vast-1.0rc90
+10 Dec 2026: vast-1.0rc90
+	* Online identification queries ESA first for 2MASS and Gaia DR3, with VizieR as fallback.
+	The NMW Gaia DR2 known-star check can use a local copy, tries GAVO as a last resort,
+	and logs how many candidates it kept without a catalog answer.
+	* Added util/archive_frame_quality (transparency, sky level, star shape and limiting
+	magnitude) and util/sun_moon (Sun and Moon positions and estimated moonlight), primarily
+	to identify low-quality images for removal from the NMW transient survey archive.
+	* The NMW comet finder refreshes its shared comet list when it is over a day old and
+	keeps the previous list if the update fails. The comet and planet finders share
+	the JPL ephemeris.
+	* VaST now fits a polynomial to pixel-coordinate residuals when matching star lists
+	extracted from the current and reference images.
+	* util/solve_plate_with_UCAC5 can refit the pixel-to-sky TAN-SIP solution using stars
+	matched to UCAC5. It checks the residuals in each quadrant and in the outer annulus.
+	* Renamed wcs_<image>.cat to wcs_<image>.wcscat and *.cat.ucac5 to *.wcscat.ucac5.
+	Lightcurves now record SExtractor flags as SE_FLAGS=N. NMW reports mark saturated
+	measurements.
+	* Experimental util/seestar_photometry.sh splits Seestar S50 Bayer images and calibrates
+	blue, green and red against Gaia DR3 synthetic Johnson B, Johnson V and Cousins R.
+	Targets can be specified in sky or pixel coordinates.
+	* NMW transient reports check for possible UV Ceti-type flares by matching candidates
+	to Gaia DR3 red dwarfs within 200 pc, correcting for proper motion. The check can
+	use a local catalog.
+	* util/ccd/stack_calibration_frames.sh stacks bias and dark frames at their original
+	count levels and normalizes flats before stacking. mk and mk_fast skip individual
+	frames that fail the CCD temperature check.
 	* util/solve_plate_with_UCAC5 now gets the APASS stars of the whole field at once, with the new
 	lib/photometric_field_catalog.sh (from the ESA Gaia Archive, then from SkyMapper; the tables are
 	cached in lib/catalogs/field_catalog_cache), and matches them itself. It used to ask a remote
