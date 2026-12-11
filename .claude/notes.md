@@ -2328,3 +2328,133 @@ Checking:
   answers the same sim-coo query.
 - TNS, in the same link block, works, but once answered "No results found" for the SN 2023ixf
   position that the same URL found later: a failed search and an empty one look the same.
+
+## GAVO as the last Gaia DR2 source; catalog-mirror limits; the 4.5-hour Alpine hang (2026-12-02)
+- From 2026-11-25 the ESA archive answered every TAP query with a 1.5 MB "preparations for
+  DR4" web page (HTTP 200) while CDS was down, so the known-star check found no star and kept
+  every candidate. lib/gaia_dr2_cone_search.sh -service=gavo asks GAVO gaia.dr2light
+  (https://dc.g-vo.org/tap/sync); query_gaia_dr2 in report_transient.sh asks it last (local
+  copy, ESA, VizieR, GAVO; 90 s limit, 30 s until 2026-12-07; GAIA_DR2_GAVO_FALLBACK=no
+  switches it off, and must be exported to reach report_transient.sh).
+- GAVO vs ESA vs the local copy (506 check-shaped cones, 2026-12-01): identical source_id sets
+  and keep/reject decisions. Differences that do not matter to the check: no
+  phot_variable_flag (the client prints NOT_AVAILABLE, no decision reads it), magnitudes are
+  float, not double, and the local copy omits stars within 0.0005 mag of a G limit and holds
+  only G < 19.0. Timing: median 2.4 s, max 5.7 s over 1082 queries; one cold start took 98 s.
+  Only tested from hawkeye, not from GitHub runners.
+- GAVO (DaCHS) answers EVERY query it cannot run (ADQL syntax error, unknown table or column)
+  with HTTP 500 and a DALI error VOTable. The client tells those apart ("Could not parse your
+  query", "Could not locate table", "No such field known", "... does not exist", "invalid
+  input syntax" -> exit 1, client problem) from real outages (other 5xx -> exit 2). Without
+  this a broken query looked like an outage and the clients test passed with GAVO broken.
+- curl --max-filesize 1000000 stops ESA's maintenance page in about 0.6 s with exit 63 (only
+  when the reply has a Content-Length; GAVO uses chunked transfer). Other ESA callers
+  (util/transients/check_nearby_red_dwarf.sh, util/search_databases_with_vizquery.sh) still
+  download the whole page on every request.
+- UCAC5 as a Gaia substitute was rejected: on Sgr-04 it rejects 32 of 250 candidates (218, still
+  over the 180 limit; GAVO leaves 132), because UCAC5 lacks most bright red variables. The
+  search_ucac5.py CGI on scan/tau returns nothing for a single uploaded position (it seems to
+  search the bounding box of the uploaded list, degenerate for one point), returns at most one
+  star per position (not necessarily the nearest) and filters on f.mag. UCAC5 zone files are
+  only on scan.sai.msu.ru/~kirx/data/ucac5.
+- Alpine run 46248378954 lost 278.9 min in the missing-optional-catalog test: its
+  'lib/update_offline_catalogs.sh all' downloads every missing catalog (~1.1 GB on a fresh
+  runner; Tycho-2 and the BSC install on every call). scan.sai.msu.ru answered ping but not TCP,
+  and the Tycho-2 downloader had no --connect-timeout and --retry 5: 6 x ~134 s (the kernel's
+  connect timeout; curl --retry treats exit 28 as transient) per file, 20 files. Now: 10 s
+  connect timeout, 1000 B/s stall limit, 600 s per file, --retry 2, and a mirror that fails
+  any file is not asked for the rest (a trickling scan, 200-2500 B/s measured 2026-12-01, cost
+  up to an hour per file without failing outright). Mirror order by country: tau first outside
+  RU. All catalog downloads now use --speed-limit 1000 (was 100). test_vast.sh pre-seeds
+  ../tycho2 from the test data (GitHub release first) before that test, so CI does not
+  download Tycho-2 from the mirrors at all. util/identify.sh got --connect-timeout 10 (4
+  uploads x 135 s in the same run).
+- Mirror contents: made byte-identical on 2026-12-02 (before that, scan's Tycho-2 .gz files
+  were a 2019 gzip -9 recompression and its astorb.dat.gz, asassnv.csv and ObsCodes.html were
+  stale). Masters: Tycho-2 on tau (/var/www/tau.kirx.net/htdocs/vast_test_data/tycho2, the CDS
+  originals, same as the GitHub release tycho2.tar.bz2); the catalogs on polaris itself
+  (kirx.net/~kirx/vast_catalogs = polaris:~kirx/public_html/vast_catalogs, NOT tau; tau's
+  htdocs/vast_catalogs only has gaia_dr2 and gaia_dr3_nearby). scan serves the copies from
+  $HOME/public_html/{vast_catalogs,data/tycho2}. Both directories on each mirror carry an
+  MD5SUM.txt; compare the lists from outside with diff <(curl -s URL1/MD5SUM.txt) <(curl -s
+  URL2/MD5SUM.txt). scan CANNOT connect to kirx.net (DPI filtering in Russia) but kirx.net can
+  ssh to scan, so syncing is a push from polaris (catalogs) or from tau via ssh -J polaris
+  (Tycho-2), with the user's out-of-tree scripts in ~/vast_mirror_sync. polaris's root disk
+  is full (350 MB free on 2026-12-02): never stage data there. The ObsCodes chain is
+  LOCAL_SERVER, ALTERNATIVE_SERVER, then the MPC (a 404 page is rejected by the 50 kB floor).
+  The Gaia DR2 copy has 1801 files (catalog_info.txt, z001-z900 and their .idx) and the same
+  MD5SUM.txt on tau and scan.
+- Do not run shellcheck on the whole util/examples/test_vast.sh (it grew past 12 GB RSS on
+  hawkeye) or util/transients/transient_factory_test31.sh (over 3 GB): use bash -n on the
+  file and shellcheck an extract of the edited lines, under ulimit -v.
+
+## Ubuntu CI run 1200 (ee6638c3, 2026-12-02..07): three unrelated failures on one run
+- A re-run that GitHub cannot start turns the whole run into startup_failure ("likely failed
+  because of a workflow file issue") and hides the attempts that did run. List them with
+  gh api 'repos/kirxkirx/vast/actions/runs/RUN_ID/jobs?filter=all' (and
+  .../runs/RUN_ID/attempts/N); a job log is gh api .../actions/jobs/JOB_ID/logs
+  --allow-escape-sequences; each attempt keeps its own test-artifacts for 7 days. The startup
+  failure of 2026-12-07 was a GitHub Actions outage (www.githubstatus.com), not the workflow.
+- A known-star query that no Gaia DR2 source answers keeps its candidate, and nothing in the
+  report said so: SGR04NOVA_NCANDIDATES_187 on 2026-12-03 (ESA answered HTTP 429 for the whole
+  run, CDS was down, GAVO took 8-67 s against its 30 s limit). Since 2026-12-07 GAVO has 90 s
+  like ESA (a host that does not reply at all costs 90 s per candidate), query_gaia_dr2
+  returns 2 for an outage (every source that was asked failed as a service) and 1 for any
+  other failure, report_transient.sh writes gaia_dr2_query_status.txt__<lightcurve file>
+  (answered / no_answer / client_problem) and make_report_in_HTML.sh prints one line per
+  report into the processing log: 'Gaia DR2 known-star check: queried=N no_answer=N
+  no_answer_kept=N client_problem=N'. Keep the words WARNING and ERROR out of that line: unmw
+  shows only the last WARNING of a field and fails the field on an ERROR. test_vast.sh
+  applies the upper limit of the Sgr-04 test to the count minus no_answer_kept (on hawkeye:
+  132 candidates with every query answered; 250 with none, 191 of them kept unanswered); a
+  count over the limit only because of them gives the informational code
+  SGR04NOVA_NCANDIDATES_NOT_CHECKED_GAIA_DR2_UNAVAILABLE. Only an outage is excused: a query
+  that fails on our side (client_problem) must not hide behind one. The other
+  *_NCANDIDATES_* checks do not use that number yet.
+- Do not test the local comet positions for a fixed date in the past. The MPC re-issues
+  CometEls.txt every day with the osculation epoch of that day, and util/comet_finder/main.py
+  propagates it as a two-body orbit: for 29P the offset from HORIZONS at the old test date
+  (2024-10-11) grew to 31 arcsec by 2026-12 (160 by 2027-12) and went over the 30 arcsec
+  tolerance on 2026-12-04, with 0.65 arcsec of day-to-day scatter from the rounding of the
+  published eccentricity. The Solar System info test compares local and HORIZONS for the
+  current date now (1.1 arcsec); the fixed date is for the HORIZONS-against-saved-position
+  check only. Its two remote runs of util/comets.sh have a 300 s limit, as the HORIZONS
+  requests of that script have no --max-time.
+- The list of bright comets is lib/catalogs/comet_finder/filtered_comets.csv since 2026-12.
+  It used to be util/comet_finder/data/filtered_comets.csv, made on the first call of
+  util/comets.sh and never remade. lib/catalogs is the one directory unmw links into every
+  working copy, so all the copies share the list and its modification time is real there.
+  (rsync --no-times gives every file of a working copy the time of the copy: never judge
+  the age of a file inside a working copy by its mtime.) main.py remakes the list when it
+  is a day old, always for the current date. One process does it: the one that creates,
+  with O_CREAT|O_EXCL, a claim file named after the version (mtime and size) of the list it
+  replaces. The others go on with the old list at once, and the new list is renamed into
+  place. There is no lock to release or to break: a failed attempt leaves its claim, marked
+  as failed, and the name of the claim changes after 6 hours (5 minutes while there is no
+  list at all). Do not add a download to any other path of main.py, and do not turn the
+  claim into a lock file with a timeout: taking over a stale lock is where two processes
+  end up downloading. Making the list takes about 25 s and util/comets.sh has 200 s in the
+  transient search, so the wait for the first list ever is limited to 90 s. No cron job is
+  needed: the first util/comets.sh call that finds the list a day old updates it
+  ('python3 util/comet_finder/main.py prepare' in the VaST directory forces an update).
+- The JPL ephemeris de421.bsp (17 MB) of the comet and planet scripts is in the same shared
+  directory, lib/catalogs/comet_finder/, since 2026-12-07. In util/comet_finder/data it was
+  downloaded by every unmw working copy for itself, in every run, unless the reference copy
+  happened to have it: 16 working copies started together made 16 downloads; now 1. (The
+  stress test of the comet list had missed this, because its reference copy had the file:
+  test such things from a reference copy that has never run the scripts.) The scripts take
+  the file from the shared directory, then from util/comet_finder/data; when it is nowhere,
+  one process downloads it under an flock on de421.bsp.lock and the others wait for it, 90 s
+  at most, and then let util/comets.sh and util/planets.sh ask HORIZONS. Never remove the
+  lock file (an flock on a removed file excludes nobody). A failed download leaves
+  de421.bsp.fetch_failed and is not repeated for 5 minutes. The download has to fit into the
+  200 s the transient search gives each script: on a link too slow for that, run 'python3
+  util/comet_finder/main.py prepare' once in the reference copy, it has no time limit.
+  download_ephemeris() of util/comet_finder/main.py and load_ephemeris() of
+  util/planet_finder/main.py are the same code and must stay in step.
+- awk '{exit ($5 < X ? 0 : 1)}' after a grep returns 0 on empty input, so a position that
+  lib/put_two_sources_in_one_field could not parse passes the check. Set rc = 1 in BEGIN,
+  clear it in the rule and exit rc in END (done for the comet checks only).
+- util/planets.sh asks the kirx.net HORIZONS proxy with --connect-timeout but no --max-time:
+  from hawkeye on 2026-12-07 the proxy accepted the connection and never answered, and the
+  STEREO-A part of the Solar System info test hung for over 7 minutes until it was killed.

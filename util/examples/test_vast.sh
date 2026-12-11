@@ -568,7 +568,7 @@ function remove_test_data_to_save_space() {
  hostname | grep -q 'eridan' 
  if [ $? -ne 0 ];then 
   # Free-up disk space if we run out of it
-  FREE_DISK_SPACE_MB=`df -P . | tail -n1 | awk '{printf "%.0f",$4/(1024)}'`
+  FREE_DISK_SPACE_MB=`df -k -P . | tail -n1 | awk '{printf "%.0f",$4/(1024)}'`
   # If we managed to get the disk space info
   if [ $? -eq 0 ];then
    TEST=`echo "$FREE_DISK_SPACE_MB<4096" | awk -F'<' '{if ( $1 < $2 ) print 1 ;else print 0 }'`
@@ -579,7 +579,9 @@ function remove_test_data_to_save_space() {
     FAILED_TEST_CODES="$FAILED_TEST_CODES DISKSPACE_TEST_ERROR"
    fi
    if [ $TEST -eq 1 ];then
-    echo "WARNING: we are almost out of disk space, only $FREE_DISK_SPACE_MB MB remaining."
+    local free_disk_space_gb
+    free_disk_space_gb=$(awk -v mb="$FREE_DISK_SPACE_MB" 'BEGIN {printf "%.1f", mb / 1024}')
+    echo "WARNING: we are almost out of disk space, only $free_disk_space_gb GB remaining."
     for TEST_DATASET in ../NMW_And1_test_lightcurves_40 ../Gaia16aye_SN ../individual_images_test ../KZ_Her_DSLR_transient_search_test ../M31_ISON_test ../M4_WFC3_F775W_PoD_lightcurves_where_rescale_photometric_errors_fails ../MASTER_test ../only_few_stars ../test_data_photo ../test_exclude_ref_image ../transient_detection_test_Ceres ../NMW_Saturn_test ../NMW_Venus_test ../NMW_find_Chandra_test ../NMW_find_NovaCas_august31_test ../NMW_Sgr9_crash_test ../NMW_Sgr1_NovaSgr20N4_test ../NMW_Aql11_NovaHer21_test ../NMW_Vul2_magnitude_calibration_exit_code_test ../NMW_find_NovaCas21_test ../NMW_Sco6_NovaSgr21N2_test ../NMW_Sgr7_NovaSgr21N1_test ../NMW_find_Mars_test ../tycho2 ../vast_test_lightcurves ../vast_test__dark_flat_flag ../vast_test_ASASSN-19cq ../vast_test_bright_stars_failed_match '../sample space' '../sample_data_compressed' ../NMW_corrupt_calibration_test ../NMW_ATLAS_Mira_in_Ser1 ../DART_Didymos_moving_object_photometry_test ../NMW-STL__find_Neptune_test ../NMW-STL__find_NovaVul24_test ../NMW-STL__RefFrameMatchFail_test ../NMW-STL__STL-11000M__find_huge_comet_test ../NMW-STL__plate_solve_failure_test ../NMW-STL__NovaOph24N1_test ../NMW__NovaOph24N1_test ../NMW_calibration_test ../NMW_Sco6_NovaSgr24N1_test ../NMW__NovaVul24_Stas_test ../NMW_nomatch_test ../TICA_TESS_mag_calibration_failure_test ../TICA_TESS__find_NovaVul24_test ../KGO_RC600_NCas2021_test ../NMW-STL__find_NovaVul24_lacosmic_test ../NMW__NovaVul24_Stas_lacosmic_test ../NMW__NovaOph24N1_lacosmic_test ../NMW_calibration_lacosmic_test ../NMW-STL__find_Neptune_lacosmic_test ../NMW-STL__RefFrameMatchFail_lacosmic_test ../NMW-STL__STL-11000M__find_huge_comet_lacosmic_test ../NMW-STL__plate_solve_failure_lacosmic_test ../NMW-STL__NovaOph24N1_lacosmic_test ../NMW-TexasTech__Aur-02-Q2b1x1 ../NMW-TexasTech__Cas-04_platesolve_failure_test ../NMW-TexasTech__Aql-03-Q1b1x1_test ../NMW-TexasTech__Cas02_RA0_plate_solve_test ../NMW-TexasTech__Cas-04-Q2b1x1_TANonly_platesolve_test ../NMW-TexasTech__Cyg-05-Q1b1x1_SIP_settle_test ../NMW-TexasTech__Her-09-Q1b1x1_small_radius_test ../NMW-TexasTech__Her-09-Q1b1x1_valid_sip_test ../NMW-TexasTech__Sgr-04-Q1b1x1_nova_test ../NMW-TexasTech__Sgr-04-Q1b1x1_nova_calibrated_test ../NMW-TexasTech__closed_roof_test ../SIP_refit_policy_test ;do
      # Simple safety thing
      TEST=`echo "$TEST_DATASET" | grep -c '\.\.'`
@@ -608,7 +610,7 @@ function check_if_enough_disk_space_for_tests() {
  hostname | grep -q 'eridan' 
  if [ $? -ne 0 ];then 
   # Check free disk space
-  FREE_DISK_SPACE_MB=`df -P . | tail -n1 | awk '{printf "%.0f",$4/(1024)}'`
+  FREE_DISK_SPACE_MB=`df -k -P . | tail -n1 | awk '{printf "%.0f",$4/(1024)}'`
   # If we managed to get the disk space info
   if [ $? -eq 0 ];then
    TEST=`echo "$FREE_DISK_SPACE_MB<2048" | awk -F'<' '{if ( $1 < $2 ) print 1 ;else print 0 }'`
@@ -621,7 +623,9 @@ function check_if_enough_disk_space_for_tests() {
     return 0
    fi
    if [ $TEST -eq 1 ];then
-    echo "ERROR: we are almost out of disk space, only $FREE_DISK_SPACE_MB MB remaining - CANCEL TEST" 
+    local free_disk_space_gb
+    free_disk_space_gb=$(awk -v mb="$FREE_DISK_SPACE_MB" 'BEGIN {printf "%.1f", mb / 1024}')
+    echo "ERROR: we are almost out of disk space, only $free_disk_space_gb GB remaining - CANCEL TEST"
     return 1
    fi # if [ $FREE_DISK_SPACE_MB -lt 1024 ];then
   fi # if [ $? -eq 0 ];then
@@ -1042,6 +1046,20 @@ function get_vizier_gaia_info_from_test31_log() {
   GAIA_DR2_CLIENT_USED=$(grep 'GAIA_DR2_CLIENT=' transient_factory_test31.txt | head -1 | awk -F'=' '{print $2}' | awk '{print $1}')
  fi
  echo "${GAIA_DR2_CLIENT_USED}_${VIZIER_SITE_USED}"
+}
+
+# The number of candidates that are in the transient report only because no Gaia DR2 source
+# answered their known-star query, summed over the SExtractor passes of the run.
+# util/transients/make_report_in_HTML.sh prints one line
+#  Gaia DR2 known-star check: queried=N no_answer=N no_answer_kept=N ...
+# per report it makes into the processing log, which is included in transient_report/index.html.
+# Prints 0 when there is no such line (no candidate needed the query, or the check is off).
+function get_number_of_candidates_kept_without_gaia_dr2_answer() {
+ if [ -f transient_report/index.html ];then
+  grep 'Gaia DR2 known-star check: queried=' transient_report/index.html | awk 'BEGIN {n = 0} {for (i = 1; i <= NF; i++) {if ($i ~ /^no_answer_kept=[0-9]+$/) {split($i, keyvalue, "="); n += keyvalue[2]}}} END {printf "%d\n", n}'
+ else
+  echo 0
+ fi
 }
 
 
@@ -2129,6 +2147,20 @@ echo -n "Missing optional catalog degradation test: " >> vast_test_report.txt
 # call much further down - after this test had already run against a dangling
 # vsx.dat symlink and failed with CATALOGMISSING_VSX_FULLRADIUS_STILL_FOUND.
 # Download the catalog now if it is not there yet.
+#
+# 'lib/update_offline_catalogs.sh all' also installs Tycho-2 when it is missing,
+# and on a fresh runner that is ~170 MB from the Tycho-2 mirrors. Pre-seed
+# ../tycho2 from the test data first (GitHub release first, as for all test data),
+# so that the update script only has to symlink it: CI then does not depend on
+# the Tycho-2 mirrors (an unreachable scan.sai.msu.ru made Alpine run 46248378954
+# spend 4.5 hours here) and does not load tau.kirx.net with the catalog on every
+# run. The Tycho-2 block much further down does the same and finds ../tycho2 ready.
+if [ ! -f lib/catalogs/tycho2/tyc2.dat.00 ] && [ ! -s ../tycho2/tyc2.dat.19 ];then
+ TYCHO2_PRESEED_VASTDIR="$PWD"
+ cd .. || exit 1
+ download_test_data_file tycho2.tar.bz2 "http://tau.kirx.net/vast_test_data/tycho2.tar.bz2" "http://scan.sai.msu.ru/~kirx/pub/tycho2.tar.bz2" && tar -xjf tycho2.tar.bz2 && rm -f tycho2.tar.bz2
+ cd "$TYCHO2_PRESEED_VASTDIR" || exit 1
+fi
 if [ ! -s lib/catalogs/vsx.dat ];then
  lib/update_offline_catalogs.sh all &> update_offline_catalogs.out
  if [ ! -s lib/catalogs/vsx.dat ];then
@@ -15703,9 +15735,35 @@ if [ -d ../NMW-TexasTech__Sgr-04-Q1b1x1_nova_calibrated_test ];then
   # exclusion data and are not comparable. The count varies with the success
   # of the online Gaia/APASS exclusion queries)
   NUMBER_OF_CANDIDATES=$(grep 'script' transient_report/index.html | grep -c 'printCandidateNameWithAbsLink')
-  if [ "$NUMBER_OF_CANDIDATES" -lt 25 ] || [ "$NUMBER_OF_CANDIDATES" -gt 180 ];then
+  # A candidate whose known-star query no Gaia DR2 source answered stays in the list, so an
+  # outage of the Gaia DR2 services inflates the count: 250 candidates here with no answer at
+  # all, and 187 in the CI run of 2026-12-03, when the ESA archive answered HTTP 429, CDS was
+  # down and GAVO was slower than its time limit. The processing log says how many candidates
+  # were kept that way. With all the queries answered the count would be smaller by that
+  # number at most, so if the count is over the limit even without them, that is a failure;
+  # otherwise the upper limit cannot be judged in this run, which is recorded under an
+  # informational code that is not counted in the exit code (see the end of this script).
+  SGR04NOVA_KEPT_WITHOUT_GAIA_ANSWER=$(get_number_of_candidates_kept_without_gaia_dr2_answer)
+  re='^[0-9]+$'
+  if ! [[ $SGR04NOVA_KEPT_WITHOUT_GAIA_ANSWER =~ $re ]] ; then
+   SGR04NOVA_KEPT_WITHOUT_GAIA_ANSWER=0
+  fi
+  if [ "$NUMBER_OF_CANDIDATES" -lt 25 ];then
    TEST_PASSED=0
    FAILED_TEST_CODES="$FAILED_TEST_CODES SGR04NOVA_NCANDIDATES_$NUMBER_OF_CANDIDATES"
+  elif [ "$NUMBER_OF_CANDIDATES" -gt 180 ];then
+   if [ $((NUMBER_OF_CANDIDATES - SGR04NOVA_KEPT_WITHOUT_GAIA_ANSWER)) -gt 180 ];then
+    TEST_PASSED=0
+    FAILED_TEST_CODES="$FAILED_TEST_CODES SGR04NOVA_NCANDIDATES_${NUMBER_OF_CANDIDATES}_NOGAIAANSWER_${SGR04NOVA_KEPT_WITHOUT_GAIA_ANSWER}"
+   else
+    FAILED_TEST_CODES="$FAILED_TEST_CODES SGR04NOVA_NCANDIDATES_NOT_CHECKED_GAIA_DR2_UNAVAILABLE"
+    DEBUG_OUTPUT="$DEBUG_OUTPUT
+###### SGR04NOVA_NCANDIDATES_NOT_CHECKED_GAIA_DR2_UNAVAILABLE ######
+$NUMBER_OF_CANDIDATES candidates (the limit is 180), $SGR04NOVA_KEPT_WITHOUT_GAIA_ANSWER of them kept because no Gaia DR2 source answered their known-star query
+$(grep 'Gaia DR2 known-star check: queried=' transient_report/index.html)
+#########################################################
+"
+   fi
   fi
 
   # ----------------------------------------------------------------------
@@ -16354,7 +16412,8 @@ fi
 THIS_TEST_START_UNIXSEC=$(date +%s)
 echo -n "Astrometry output safety test: " >> vast_test_report.txt
 if util/examples/test_astrometry_safety.sh > "astrometry_safety_$$.log" 2>&1 &&
-   util/examples/test_wcs_quality_retry.sh >> "astrometry_safety_$$.log" 2>&1 ;then
+   util/examples/test_wcs_quality_retry.sh >> "astrometry_safety_$$.log" 2>&1 &&
+   util/examples/test_magnitude_calibration_catalog.sh >> "astrometry_safety_$$.log" 2>&1 ;then
  echo "Astrometry output safety test PASSED"
  echo "PASSED" >> vast_test_report.txt
 else
@@ -37049,56 +37108,65 @@ if command -v python3 &>/dev/null && \
  python3 -c "import skyfield" &>/dev/null && \
  python3 -c "import numpy" &>/dev/null && \
  python3 -c "import pandas" &>/dev/null; then
- 
+
  export MPC_CODE="C32"
+
+ # JPL HORIZONS against a position saved from it, for a fixed date in the past.
+ # (The two remote runs of util/comets.sh in this section have a time limit: its HORIZONS
+ # requests have none of their own, and a server that takes the connection and then says
+ # nothing would hold the whole test run. A run normally takes about a minute.)
+ EXPECTED_C32_POSITION_FROM_HORIZONS="09:54:29.38 +11:34:37.1"
+ export COMET_SH_LOCAL_OR_REMOTE="remote"
+ POSITION_REMOTE_JPL_HORIZONS=$($(lib/find_timeout_command.sh) 300 util/comets.sh 2460595.28063657 | grep '29P/Schwassmann-Wachmann' | head -n1 | awk '{print $1" "$2}')
+ if [ -z "$POSITION_REMOTE_JPL_HORIZONS" ];then
+  TEST_PASSED=0
+  FAILED_TEST_CODES="$FAILED_TEST_CODES SOLAR_SYSTEM_INFO_remote_comets_computation_failed"
+ else
+  # 0.0028 deg is 10 arcsec. (The flag makes the check fail when there is no
+  # 'Angular distance' line to judge: with a bare exit in the main rule awk would
+  # return 0 on empty input and a position that cannot be parsed would pass.)
+  if ! lib/put_two_sources_in_one_field $POSITION_REMOTE_JPL_HORIZONS $EXPECTED_C32_POSITION_FROM_HORIZONS 2>&1 | grep 'Angular distance' | awk 'BEGIN {rc = 1} {if ($5 + 0 < 0.0028) rc = 0} END {exit rc}' ;then
+   TEST_PASSED=0
+   FAILED_TEST_CODES="$FAILED_TEST_CODES SOLAR_SYSTEM_INFO_COMET_REMOTE_POSITION_MISMATCH_${POSITION_REMOTE_JPL_HORIZONS// /_}_${EXPECTED_C32_POSITION_FROM_HORIZONS// /_}"
+  fi
+ fi
+
+ # The local computation against JPL HORIZONS, for the CURRENT date.
+ # util/comet_finder/main.py propagates the MPC elements (CometEls.txt) as a two-body
+ # orbit. The MPC re-issues that file every day with the osculation epoch set to the date of
+ # the file, so the local position is accurate around the present - which is when
+ # util/comets.sh is used, on images that were just taken - and gets worse away from the
+ # epoch. Until 2026-12 this check compared the local position for the fixed date above
+ # with the saved HORIZONS position: for 29P the offset grew with the epoch of the elements
+ # (4.8 arcsec with the elements of 2025-12, 9.7 of 2026-07, 31 of 2026-12, and it would be
+ # 160 by 2027-12), passed the 30 arcsec tolerance on 2026-12-04 and failed the CI runs from
+ # then on, the rounding of the published eccentricity alone moving it by 0.65 arcsec from
+ # day to day. For the current date the two computations agree to about 1 arcsec (1.24 on
+ # 2026-12-07) whatever the date is, so the comparison is made there and the fixed date is
+ # left to the HORIZONS check above. 0.0084 deg is 30 arcsec, the tolerance of the local
+ # planet position test below. It leaves plenty of room for elements that are some days
+ # old: util/comet_finder/main.py remakes its list of comets once a day and goes on with
+ # the list it has while the MPC cannot be reached.
+ SOLAR_SYSTEM_INFO_JD_NOW=$(date +%s | awk '{printf "%.5f", $1/86400.0 + 2440587.5}')
  export COMET_SH_LOCAL_OR_REMOTE="local"
- POSITION_LOCAL_COMET_FINEDER=$(util/comets.sh 2460595.28063657 | grep '29P/Schwassmann-Wachmann' | head -n1 | awk '{print $1" "$2}')
- if [ $? -ne 0 ] || [ -z "$POSITION_LOCAL_COMET_FINEDER" ];then
+ POSITION_LOCAL_COMET_FINEDER=$(util/comets.sh "$SOLAR_SYSTEM_INFO_JD_NOW" | grep '29P/Schwassmann-Wachmann' | head -n1 | awk '{print $1" "$2}')
+ if [ -z "$POSITION_LOCAL_COMET_FINEDER" ];then
   TEST_PASSED=0
   FAILED_TEST_CODES="$FAILED_TEST_CODES SOLAR_SYSTEM_INFO_local_comets_computation_failed"
  fi
- 
- EXPECTED_C32_POSITION_FROM_HORIZONS="09:54:29.38 +11:34:37.1"
- if [ -n "$POSITION_LOCAL_COMET_FINEDER" ];then
-  # 0.0084 deg is 30 arcsec (same tolerance as the local planet position test below).
-  # The local computation is a two-body propagation from the osculation epoch of the
-  # latest MPC elements (CometEls.txt is downloaded fresh on every run), so its offset
-  # from the fully-perturbed HORIZONS position GROWS every time MPC re-issues the 29P
-  # elements with a newer epoch: measured 4.5 arcsec with epoch 2025-12-23 elements and
-  # 10.1 arcsec with epoch 2026-07-15 elements for this fixed 2024-10-11 test date.
-  if ! lib/put_two_sources_in_one_field $POSITION_LOCAL_COMET_FINEDER $EXPECTED_C32_POSITION_FROM_HORIZONS 2>&1 | grep 'Angular distance' | awk '{exit ($5 < 0.0084 ? 0 : 1)}' ;then
-   TEST_PASSED=0
-   FAILED_TEST_CODES="$FAILED_TEST_CODES SOLAR_SYSTEM_INFO_COMET_LOCAL_POSITION_MISMATCH_${POSITION_LOCAL_COMET_FINEDER// /_}_${EXPECTED_C32_POSITION_FROM_HORIZONS// /_}"
-  fi
- fi
- 
- 
  export COMET_SH_LOCAL_OR_REMOTE="remote"
- POSITION_REMOTE_JPL_HORIZONS=$(util/comets.sh 2460595.28063657 | grep '29P/Schwassmann-Wachmann' | head -n1 | awk '{print $1" "$2}')
- if [ $? -ne 0 ] || [ -z "$POSITION_REMOTE_JPL_HORIZONS" ];then
+ POSITION_REMOTE_JPL_HORIZONS_NOW=$($(lib/find_timeout_command.sh) 300 util/comets.sh "$SOLAR_SYSTEM_INFO_JD_NOW" | grep '29P/Schwassmann-Wachmann' | head -n1 | awk '{print $1" "$2}')
+ if [ -z "$POSITION_REMOTE_JPL_HORIZONS_NOW" ];then
   TEST_PASSED=0
-  FAILED_TEST_CODES="$FAILED_TEST_CODES SOLAR_SYSTEM_INFO_remote_comets_computation_failed"
+  FAILED_TEST_CODES="$FAILED_TEST_CODES SOLAR_SYSTEM_INFO_remote_comets_current_date_computation_failed"
  fi
- 
- if [ -n "$POSITION_REMOTE_JPL_HORIZONS" ];then
-  # 0.0028 deg is 10 arcsec
-  if ! lib/put_two_sources_in_one_field $POSITION_REMOTE_JPL_HORIZONS $EXPECTED_C32_POSITION_FROM_HORIZONS 2>&1 | grep 'Angular distance' | awk '{exit ($5 < 0.0028 ? 0 : 1)}' ;then
+ if [ -n "$POSITION_LOCAL_COMET_FINEDER" ] && [ -n "$POSITION_REMOTE_JPL_HORIZONS_NOW" ];then
+  if ! lib/put_two_sources_in_one_field $POSITION_LOCAL_COMET_FINEDER $POSITION_REMOTE_JPL_HORIZONS_NOW 2>&1 | grep 'Angular distance' | awk 'BEGIN {rc = 1} {if ($5 + 0 < 0.0084) rc = 0} END {exit rc}' ;then
    TEST_PASSED=0
-   FAILED_TEST_CODES="$FAILED_TEST_CODES SOLAR_SYSTEM_INFO_COMET_REMOTE_POSITION_MISMATCH_${POSITION_REMOTE_JPL_HORIZONS// /_}_${EXPECTED_C32_POSITION_FROM_HORIZONS// /_}"
-  fi 
- fi
-
-
- if [ -n "$POSITION_LOCAL_COMET_FINEDER" ] && [ -n "$POSITION_REMOTE_JPL_HORIZONS" ];then
-  # If both positions are there - try to compare them
-  # 0.0084 deg is 30 arcsec - the local side is a two-body propagation whose error
-  # grows with the MPC osculation epoch offset, see the comment at the LOCAL check above
-  if ! lib/put_two_sources_in_one_field $POSITION_LOCAL_COMET_FINEDER $POSITION_REMOTE_JPL_HORIZONS 2>&1 | grep 'Angular distance' | awk '{exit ($5 < 0.0084 ? 0 : 1)}' ;then
-   TEST_PASSED=0
-   FAILED_TEST_CODES="$FAILED_TEST_CODES SOLAR_SYSTEM_INFO_COMET_LOCAL_REMOTE_POSITION_MISMATCH_${POSITION_LOCAL_COMET_FINEDER// /_}_${POSITION_REMOTE_JPL_HORIZONS// /_}"
+   FAILED_TEST_CODES="$FAILED_TEST_CODES SOLAR_SYSTEM_INFO_COMET_LOCAL_REMOTE_POSITION_MISMATCH_JD${SOLAR_SYSTEM_INFO_JD_NOW}_${POSITION_LOCAL_COMET_FINEDER// /_}_${POSITION_REMOTE_JPL_HORIZONS_NOW// /_}"
   fi
- fi # if [ -n "$POSITION_LOCAL_COMET_FINEDER" ] && [ -n "$POSITION_REMOTE_JPL_HORIZONS" ];then
- 
+ fi
+
  unset COMET_SH_LOCAL_OR_REMOTE
  unset MPC_CODE
 else
@@ -37421,9 +37489,9 @@ df -h >> vast_test_incremental_list_of_failed_test_codes.txt
 
 
 ####################################################
-#### Gaia DR2 clients test (ESA TAP vs VizieR)
+#### Gaia DR2 clients test (ESA TAP and GAVO TAP vs VizieR)
 ####################################################
-# This test requires network access to ESA TAP and VizieR services,
+# This test requires network access to the ESA TAP, VizieR and GAVO TAP services,
 # run only in GitHub Actions where connectivity is reliable.
 if [ "$GITHUB_ACTIONS" == "true" ];then
 # Test only if curl and the test script are available
@@ -37432,7 +37500,7 @@ if [ $? -eq 0 ] && [ -x util/examples/test_gaia_dr2_clients.sh ];then
  THIS_TEST_START_UNIXSEC=$(date +%s)
  TEST_PASSED=1
  # Run the test
- echo "Performing Gaia DR2 clients test (ESA TAP vs VizieR) "
+ echo "Performing Gaia DR2 clients test (ESA TAP and GAVO TAP vs VizieR) "
  echo -n "Gaia DR2 clients test: " >> vast_test_report.txt
 
  GAIA_DR2_CLIENTS_TEST_OUTPUT=$(util/examples/test_gaia_dr2_clients.sh 2>&1)
@@ -37441,22 +37509,52 @@ if [ $? -eq 0 ] && [ -x util/examples/test_gaia_dr2_clients.sh ];then
  # Save full output to a log file for artifacts
  echo "$GAIA_DR2_CLIENTS_TEST_OUTPUT" > gaia_dr2_test_output.log
 
- # Exit code 3 (ESA TAP) or 4 (VizieR): the remote service gave no query result - no reply
- # in time, an HTTP error or a non-table reply. That is an outage of the service, reported
- # under its own code; any other non-zero exit code means the client failed or a service
- # replied with the wrong number of sources, which points at the client.
+ # The test prints a 'GAIA_DR2_SERVICE_UNAVAILABLE ESA', '... VIZIER' or '... GAVO' line for
+ # each remote service that gave no query result - no reply in time, an HTTP error or a
+ # non-table reply. That is an outage of the service, reported under its own code. Exit codes
+ # 3, 4 and 5 mean that every failure was such an outage (3: ESA TAP among them, 4: VizieR,
+ # 5: GAVO TAP alone); without these lines the exit code names the service. Any other non-zero
+ # exit code means the client failed, a service replied with the wrong number of sources or
+ # ESA and GAVO listed different sources, which points at the client: GAIADR2CLIENTS001.
  GAIA_DR2_SERVICE_UNAVAILABLE=""
- if [ $GAIA_TEST_EXIT_CODE -eq 3 ];then
+ GAIA_DR2_CLIENTS_FAILED=0
+ if [ $GAIA_TEST_EXIT_CODE -ne 0 ];then
   TEST_PASSED=0
-  GAIA_DR2_SERVICE_UNAVAILABLE="ESA TAP"
-  FAILED_TEST_CODES="$FAILED_TEST_CODES GAIADR2CLIENTS_ESA_UNAVAILABLE"
- elif [ $GAIA_TEST_EXIT_CODE -eq 4 ];then
-  TEST_PASSED=0
-  GAIA_DR2_SERVICE_UNAVAILABLE="VizieR"
-  FAILED_TEST_CODES="$FAILED_TEST_CODES GAIADR2CLIENTS_VIZIER_UNAVAILABLE"
- elif [ $GAIA_TEST_EXIT_CODE -ne 0 ];then
-  TEST_PASSED=0
-  FAILED_TEST_CODES="$FAILED_TEST_CODES GAIADR2CLIENTS001"
+  if echo "$GAIA_DR2_CLIENTS_TEST_OUTPUT" | grep -q '^GAIA_DR2_SERVICE_UNAVAILABLE ESA$' ;then
+   GAIA_DR2_SERVICE_UNAVAILABLE="ESA TAP"
+   FAILED_TEST_CODES="$FAILED_TEST_CODES GAIADR2CLIENTS_ESA_UNAVAILABLE"
+  fi
+  if echo "$GAIA_DR2_CLIENTS_TEST_OUTPUT" | grep -q '^GAIA_DR2_SERVICE_UNAVAILABLE VIZIER$' ;then
+   if [ -n "$GAIA_DR2_SERVICE_UNAVAILABLE" ];then
+    GAIA_DR2_SERVICE_UNAVAILABLE="$GAIA_DR2_SERVICE_UNAVAILABLE, "
+   fi
+   GAIA_DR2_SERVICE_UNAVAILABLE="${GAIA_DR2_SERVICE_UNAVAILABLE}VizieR"
+   FAILED_TEST_CODES="$FAILED_TEST_CODES GAIADR2CLIENTS_VIZIER_UNAVAILABLE"
+  fi
+  if echo "$GAIA_DR2_CLIENTS_TEST_OUTPUT" | grep -q '^GAIA_DR2_SERVICE_UNAVAILABLE GAVO$' ;then
+   if [ -n "$GAIA_DR2_SERVICE_UNAVAILABLE" ];then
+    GAIA_DR2_SERVICE_UNAVAILABLE="$GAIA_DR2_SERVICE_UNAVAILABLE, "
+   fi
+   GAIA_DR2_SERVICE_UNAVAILABLE="${GAIA_DR2_SERVICE_UNAVAILABLE}GAVO TAP"
+   FAILED_TEST_CODES="$FAILED_TEST_CODES GAIADR2CLIENTS_GAVO_UNAVAILABLE"
+  fi
+  if [ $GAIA_TEST_EXIT_CODE -eq 3 ] || [ $GAIA_TEST_EXIT_CODE -eq 4 ] || [ $GAIA_TEST_EXIT_CODE -eq 5 ];then
+   if [ -z "$GAIA_DR2_SERVICE_UNAVAILABLE" ];then
+    if [ $GAIA_TEST_EXIT_CODE -eq 3 ];then
+     GAIA_DR2_SERVICE_UNAVAILABLE="ESA TAP"
+     FAILED_TEST_CODES="$FAILED_TEST_CODES GAIADR2CLIENTS_ESA_UNAVAILABLE"
+    elif [ $GAIA_TEST_EXIT_CODE -eq 4 ];then
+     GAIA_DR2_SERVICE_UNAVAILABLE="VizieR"
+     FAILED_TEST_CODES="$FAILED_TEST_CODES GAIADR2CLIENTS_VIZIER_UNAVAILABLE"
+    else
+     GAIA_DR2_SERVICE_UNAVAILABLE="GAVO TAP"
+     FAILED_TEST_CODES="$FAILED_TEST_CODES GAIADR2CLIENTS_GAVO_UNAVAILABLE"
+    fi
+   fi
+  else
+   GAIA_DR2_CLIENTS_FAILED=1
+   FAILED_TEST_CODES="$FAILED_TEST_CODES GAIADR2CLIENTS001"
+  fi
  fi
 
  if [ $TEST_PASSED -ne 1 ];then
@@ -37475,8 +37573,12 @@ if [ $? -eq 0 ] && [ -x util/examples/test_gaia_dr2_clients.sh ];then
   echo "Network connectivity check:"
   echo "  ESA TAP availability (VOSI; it may say true while queries hang):"
   curl -s --max-time 10 "https://gea.esac.esa.int/tap-server/tap/availability" 2>&1 | grep -oE '<available>[a-z]*</available>|<note>[^<]*</note>' | sed 's/^/    /'
+  # The size of the reply tells the table of one row (under 100 bytes) from a web page sent with
+  # HTTP status 200, like ESA's 1.5 MB 'preparations for DR4' page from 2026-11-25
   echo "  ESA TAP minimal query (SELECT TOP 1 source_id FROM gaiadr2.gaia_source):"
-  curl -s --max-time 30 -o /dev/null -w '    HTTP status %{http_code}, %{time_total} s\n' "https://gea.esac.esa.int/tap-server/tap/sync" -d "REQUEST=doQuery" -d "LANG=ADQL" -d "FORMAT=csv" --data-urlencode "QUERY=SELECT TOP 1 source_id FROM gaiadr2.gaia_source"
+  curl -s --max-time 30 -o /dev/null -w '    HTTP status %{http_code}, %{size_download} bytes, %{time_total} s\n' "https://gea.esac.esa.int/tap-server/tap/sync" -d "REQUEST=doQuery" -d "LANG=ADQL" -d "FORMAT=csv" --data-urlencode "QUERY=SELECT TOP 1 source_id FROM gaiadr2.gaia_source"
+  echo "  GAVO TAP minimal query (SELECT TOP 1 source_id FROM gaia.dr2light):"
+  curl -s --max-time 30 -o /dev/null -w '    HTTP status %{http_code}, %{size_download} bytes, %{time_total} s\n' "https://dc.g-vo.org/tap/sync" -d "REQUEST=doQuery" -d "LANG=ADQL" -d "FORMAT=csv" --data-urlencode "QUERY=SELECT TOP 1 source_id FROM gaia.dr2light"
   echo ""
   echo "Test output:"
   echo "------------------------------------------------------------------------"
@@ -37494,7 +37596,8 @@ if [ $? -eq 0 ] && [ -x util/examples/test_gaia_dr2_clients.sh ];then
  if [ $TEST_PASSED -eq 1 ];then
   echo -e "\n\033[01;34mGaia DR2 clients test \033[01;32mPASSED\033[00m ($THIS_TEST_TIME_MIN_STR)"
   echo "PASSED ($THIS_TEST_TIME_MIN_STR)" >> vast_test_report.txt
- elif [ -n "$GAIA_DR2_SERVICE_UNAVAILABLE" ];then
+ elif [ $GAIA_DR2_CLIENTS_FAILED -eq 0 ] && [ -n "$GAIA_DR2_SERVICE_UNAVAILABLE" ];then
+  # Only outages of the services: no client failure to report
   echo -e "\n\033[01;34mGaia DR2 clients test \033[01;33m$GAIA_DR2_SERVICE_UNAVAILABLE UNAVAILABLE\033[00m ($THIS_TEST_TIME_MIN_STR)"
   echo "$GAIA_DR2_SERVICE_UNAVAILABLE UNAVAILABLE ($THIS_TEST_TIME_MIN_STR)" >> vast_test_report.txt
  else
@@ -38055,15 +38158,22 @@ if [ "$FAILED_TEST_CODES" != "NONE" ];then
  FAILED_TEST_CODES="${FAILED_TEST_CODES// NOT_PERFORMED_PHOTCATAGREE_nodata/}"
  FAILED_TEST_CODES="${FAILED_TEST_CODES// NOT_PERFORMED_PHOTCATAGREE_noapass/}"
  FAILED_TEST_CODES="${FAILED_TEST_CODES// NOT_PERFORMED_PHOTCATAGREE_nogaia/}"
- # Gaia DR2 clients test depends on two external services (ESA TAP + VizieR): an outage of
- # either is reported under its own code and does not fail the run. GAIADR2CLIENTS001 (the
- # client failed or a service replied with the wrong number of sources) does fail it.
+ # Gaia DR2 clients test depends on three external services (ESA TAP, VizieR and GAVO TAP): an
+ # outage of any of them is reported under its own code and does not fail the run.
+ # GAIADR2CLIENTS001 (the client failed, a service replied with the wrong number of sources or
+ # ESA and GAVO listed different sources) does fail it.
  FAILED_TEST_CODES="${FAILED_TEST_CODES// GAIADR2CLIENTS_ESA_UNAVAILABLE/}"
  FAILED_TEST_CODES="${FAILED_TEST_CODES// GAIADR2CLIENTS_VIZIER_UNAVAILABLE/}"
- # The real-sky part of the UV Ceti check test asks the same two services on a machine
- # without the local copy of the Gaia DR3 nearby stars; the same rule
+ FAILED_TEST_CODES="${FAILED_TEST_CODES// GAIADR2CLIENTS_GAVO_UNAVAILABLE/}"
+ # The real-sky part of the UV Ceti check test asks two of them (ESA TAP and VizieR) on a
+ # machine without the local copy of the Gaia DR3 nearby stars; the same rule
  FAILED_TEST_CODES="${FAILED_TEST_CODES// UVCETI_ESA_UNAVAILABLE/}"
  FAILED_TEST_CODES="${FAILED_TEST_CODES// UVCETI_VIZIER_UNAVAILABLE/}"
+ # The Sgr-04 faint nova test could not judge the upper limit on the number of candidates:
+ # the count was over it only by candidates that were kept because no Gaia DR2 source (ESA,
+ # VizieR, GAVO) answered their known-star query. The same rule; a count over the limit with
+ # those candidates subtracted is the failure SGR04NOVA_NCANDIDATES_*_NOGAIAANSWER_*
+ FAILED_TEST_CODES="${FAILED_TEST_CODES// SGR04NOVA_NCANDIDATES_NOT_CHECKED_GAIA_DR2_UNAVAILABLE/}"
  # vizquery test uses an automatic retry on a missing '#END#' marker; the
  # retry-marker code survives into FAILED_TEST_CODES even when the retry
  # succeeds (external VizieR flakiness, not a VaST-side failure).

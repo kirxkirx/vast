@@ -132,9 +132,25 @@ function online_id_vizier_is_unreachable {
 #  esa_tap       the ESA Gaia archive, then VizieR
 #  vizquery      VizieR, then the ESA Gaia archive
 # A local catalog that cannot be read falls back to the online services. VizieR is not
-# asked when the factory found it unreachable (VIZIER_UNREACHABLE=yes).
+# asked when the factory found it unreachable (VIZIER_UNREACHABLE=yes). When none of these
+# gives a query result, Gaia DR2 at the GAVO Data Center (Heidelberg, table gaia.dr2light) is
+# asked as the last resort: from 2026-11-25 the ESA archive answered every query with its
+# 'preparations for DR4' web page while CDS VizieR was down too, so on a host without the
+# local copy the check found no star at all and kept every candidate. GAVO's gaia.dr2light
+# gave the same answers as ESA and as the local copy in 506 test queries (2026-12-01).
+# GAIA_DR2_GAVO_FALLBACK=no switches the GAVO fallback off.
 # Arguments are passed through to the selected client in vizquery-compatible format.
 # Output format is the same for all clients.
+# Return code: 0 - a query result is printed (it may list no star);
+#              2 - no result, and every source that was asked failed as a service: no
+#                  complete reply in time, an overloaded or unreachable server, a web page
+#                  in place of the table (exit code 2 of lib/gaia_dr2_cone_search.sh, no
+#                  #END# marker from VizieR) - an outage;
+#              1 - no result for any other reason: a local catalog that was chosen could not
+#                  be read, a service rejected the query or sent a reply that makes no sense
+#                  (exit code 1 of lib/gaia_dr2_cone_search.sh), or there was nothing to ask.
+#                  This is a problem on our side until proven otherwise, and it must not be
+#                  taken for an outage: a broken query would then hide behind one.
 function query_gaia_dr2 {
  local coords="$1"
  local search_radius_arcsec="$2"
@@ -143,6 +159,10 @@ function query_gaia_dr2 {
  local sort_band="$5"
  local max_results="$6"
  local VIZIER_REPLY
+ local ESA_ASKED="no"
+ local TAP_CLIENT_EXIT_CODE
+ local A_SERVICE_WAS_ASKED="no"
+ local ONLY_SERVICE_PROBLEMS="yes"
 
  # Default to vizquery if GAIA_DR2_CLIENT is not set
  if [ -z "$GAIA_DR2_CLIENT" ]; then
@@ -158,6 +178,7 @@ function query_gaia_dr2 {
    "$sort_band=$mag_bright..$mag_faint" 2>/dev/null ;then
    return 0
   fi
+  ONLY_SERVICE_PROBLEMS="no"
  fi
  if [ "$GAIA_DR2_CLIENT" = "tycho2_ucac5" ] && [ -x lib/catalogs/local_star_catalog ]; then
   if lib/catalogs/local_star_catalog search -cat=tycho2:lib/catalogs/tycho2_zones -cat=ucac5:lib/catalogs/ucac5 \
@@ -168,6 +189,7 @@ function query_gaia_dr2 {
    "$sort_band=$mag_bright..$mag_faint" 2>/dev/null ;then
    return 0
   fi
+  ONLY_SERVICE_PROBLEMS="no"
  fi
 
  # Ask ESA first when it was chosen, when VizieR is known to be unreachable, and when a
@@ -179,14 +201,23 @@ function query_gaia_dr2 {
  # A refusal (HTTP 503, queue full) or an outage still fails within seconds, so the 90 s limit
  # costs time only while ESA is slow but answering.
  if [ "$GAIA_DR2_CLIENT" != "vizquery" ] || [ "$VIZIER_UNREACHABLE" = "yes" ]; then
-  if [ -x lib/gaia_dr2_cone_search.sh ] && lib/gaia_dr2_cone_search.sh \
-   -c="$coords" \
-   -c.rs="$search_radius_arcsec" \
-   -out.max="$max_results" \
-   -sort="$sort_band" \
-   "$sort_band=$mag_bright..$mag_faint" \
-   -timeout=90 2>/dev/null ;then
-   return 0
+  ESA_ASKED="yes"
+  if [ -x lib/gaia_dr2_cone_search.sh ];then
+   lib/gaia_dr2_cone_search.sh \
+    -c="$coords" \
+    -c.rs="$search_radius_arcsec" \
+    -out.max="$max_results" \
+    -sort="$sort_band" \
+    "$sort_band=$mag_bright..$mag_faint" \
+    -timeout=90 2>/dev/null
+   TAP_CLIENT_EXIT_CODE=$?
+   if [ $TAP_CLIENT_EXIT_CODE -eq 0 ];then
+    return 0
+   fi
+   A_SERVICE_WAS_ASKED="yes"
+   if [ $TAP_CLIENT_EXIT_CODE -ne 2 ];then
+    ONLY_SERVICE_PROBLEMS="no"
+   fi
   fi
  fi
  # VizieR (when it is not known whether VizieR answers, find out first: a local catalog that
@@ -209,11 +240,14 @@ function query_gaia_dr2 {
    echo "$VIZIER_REPLY"
    return 0
   fi
+  A_SERVICE_WAS_ASKED="yes"
  fi
  # VizieR gave no complete reply: when GAIA_DR2_CLIENT=vizquery was chosen at the start of
  # the run, ESA has not been asked yet. (Until 2026-11 the check relied on VizieR alone
  # whenever the per-run probe picked it, and found no star at all while CDS was down.)
- if [ "$GAIA_DR2_CLIENT" = "vizquery" ] && [ "$VIZIER_UNREACHABLE" != "yes" ] && [ -x lib/gaia_dr2_cone_search.sh ]; then
+ # Whether ESA was asked is tracked, not derived from VIZIER_UNREACHABLE: vizier_is_unreachable
+ # may have changed it from "unknown" to "yes" above, and ESA was then never asked.
+ if [ "$ESA_ASKED" = "no" ] && [ -x lib/gaia_dr2_cone_search.sh ]; then
   lib/gaia_dr2_cone_search.sh \
    -c="$coords" \
    -c.rs="$search_radius_arcsec" \
@@ -221,7 +255,46 @@ function query_gaia_dr2 {
    -sort="$sort_band" \
    "$sort_band=$mag_bright..$mag_faint" \
    -timeout=90 2>/dev/null
-  return $?
+  TAP_CLIENT_EXIT_CODE=$?
+  if [ $TAP_CLIENT_EXIT_CODE -eq 0 ];then
+   return 0
+  fi
+  A_SERVICE_WAS_ASKED="yes"
+  if [ $TAP_CLIENT_EXIT_CODE -ne 2 ];then
+   ONLY_SERVICE_PROBLEMS="no"
+  fi
+ fi
+ # The last resort: Gaia DR2 at the GAVO Data Center (see the note above this function).
+ # The time limit is the same 90 s as for ESA. It used to be 30 s: from hawkeye on
+ # 2026-12-01/02 GAVO answered all of 1082 timed queries within 5.7 s (median 2.4 s; one
+ # earlier query took 98 s, apparently a cold start). From a GitHub runner on 2026-12-03,
+ # with ESA answering HTTP 429 and CDS down, the same queries took 8-67 s (3 of 10 over
+ # 30 s), and the Sgr-04 test field kept 187 candidates instead of about 130: a query without
+ # an answer keeps its candidate. A refusal (an HTTP error, a closed port) still fails within
+ # seconds; a host that does not reply at all now costs 90 s per candidate instead of 30 s.
+ if [ "$GAIA_DR2_GAVO_FALLBACK" != "no" ] && [ -x lib/gaia_dr2_cone_search.sh ]; then
+  lib/gaia_dr2_cone_search.sh \
+   -service=gavo \
+   -c="$coords" \
+   -c.rs="$search_radius_arcsec" \
+   -out.max="$max_results" \
+   -sort="$sort_band" \
+   "$sort_band=$mag_bright..$mag_faint" \
+   -timeout=90 2>/dev/null
+  TAP_CLIENT_EXIT_CODE=$?
+  if [ $TAP_CLIENT_EXIT_CODE -eq 0 ];then
+   return 0
+  fi
+  A_SERVICE_WAS_ASKED="yes"
+  if [ $TAP_CLIENT_EXIT_CODE -ne 2 ];then
+   ONLY_SERVICE_PROBLEMS="no"
+  fi
+ fi
+ # No source gave a query result. The caller must tell this apart from a result that lists
+ # no star, and an outage from a problem on our side (see the return codes above this
+ # function and the status file written after the query_gaia_dr2 call below).
+ if [ "$A_SERVICE_WAS_ASKED" = "yes" ] && [ "$ONLY_SERVICE_PROBLEMS" = "yes" ];then
+  return 2
  fi
  return 1
 }
@@ -970,10 +1043,31 @@ if [ $SKIP_ALL_EXCLUSION_LISTS_FOR_THIS_TRANSIENT -eq 0 ];then
    # Query Gaia DR2 using either VizieR or ESA TAP based on GAIA_DR2_CLIENT
    # let's be paranoid about GAIADR2_OUTPUT containing only source records and no garbage
    NETWORK_TIMING_START=$(date +%s)
-   GAIADR2_OUTPUT=$(query_gaia_dr2 "$RA_MEAN_HMS_DEC_MEAN_HMS_ONSESTRING" "$BLEND_SEARCH_RADIUS_ARCSEC" "$MAG_BRIGHT_SEARCH_LIMIT" "$MAG_FAINT_SEARCH_LIMIT" "$GAIA_BAND_FOR_CATALOGED_SOURCE_CHECK" 3 | grep -B10 '#END#' | grep -vE "#|---|sec|Gma|RA_ICRS" | grep -E "NOT_AVAILABLE|CONSTANT|VARIABLE" | awk 'NF > 5' | awk '{if (NF >= 3 && length($1) > 0 && ($1 + 0) == $1 && $1 >= 0 && length($3) > 0 && ($3 + 0) == $3 && $3 > 0 && $3 < 360) print}')
+   # The reply is kept as it is before the source lines are picked out of it: in a pipeline
+   # the return code of query_gaia_dr2 would be lost, and it is the only thing that tells
+   # "no Gaia DR2 source gave a query result" from "the result lists no star here"
+   # (and an outage from a query that failed on our side)
+   GAIADR2_REPLY=$(query_gaia_dr2 "$RA_MEAN_HMS_DEC_MEAN_HMS_ONSESTRING" "$BLEND_SEARCH_RADIUS_ARCSEC" "$MAG_BRIGHT_SEARCH_LIMIT" "$MAG_FAINT_SEARCH_LIMIT" "$GAIA_BAND_FOR_CATALOGED_SOURCE_CHECK" 3)
+   GAIADR2_QUERY_EXIT_CODE=$?
+   GAIADR2_OUTPUT=$(echo "$GAIADR2_REPLY" | grep -B10 '#END#' | grep -vE "#|---|sec|Gma|RA_ICRS" | grep -E "NOT_AVAILABLE|CONSTANT|VARIABLE" | awk 'NF > 5' | awk '{if (NF >= 3 && length($1) > 0 && ($1 + 0) == $1 && $1 >= 0 && length($3) > 0 && ($3 + 0) == $3 && $3 > 0 && $3 < 360) print}')
    NETWORK_TIMING_END=$(date +%s)
    if [ -n "$NETWORK_TIMING_LOG" ]; then
     echo "GAIA_DR2_QUERY $LIGHTCURVEFILE $((NETWORK_TIMING_END - NETWORK_TIMING_START))s" >> "$NETWORK_TIMING_LOG"
+   fi
+   # Record whether the known-star check of this candidate got a query result. A candidate
+   # whose query nobody answered is kept as if no star were there, so a Gaia DR2 outage
+   # inflates the candidate list without a trace in the report. "no_answer" is an outage
+   # (return code 2 of query_gaia_dr2), "client_problem" any other failure: the two are kept
+   # apart so that a query broken on our side cannot pass for an outage. The candidates are
+   # checked in parallel, hence one status file per candidate (like
+   # exclusion_list_gaiadr2.txt__*); util/transients/make_report_in_HTML.sh counts them,
+   # prints one summary line to the processing log and removes them.
+   if [ "$GAIADR2_QUERY_EXIT_CODE" -eq 0 ];then
+    echo "answered" > gaia_dr2_query_status.txt__"$LIGHTCURVEFILE"
+   elif [ "$GAIADR2_QUERY_EXIT_CODE" -eq 2 ];then
+    echo "no_answer" > gaia_dr2_query_status.txt__"$LIGHTCURVEFILE"
+   else
+    echo "client_problem" > gaia_dr2_query_status.txt__"$LIGHTCURVEFILE"
    fi
    if [ -n "$GAIADR2_OUTPUT" ];then
     # | awk 'NF > 0' is needed to exclude empty lines as echo "$GAIADR2_OUTPUT" will produce an empty line even when $GAIADR2_OUTPUT contains nothing

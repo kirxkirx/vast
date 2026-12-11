@@ -874,7 +874,9 @@ int main( int argc, char **argv ) {
  }
 
  // SExtractor with a parameter list of its own, in a temporary directory
- if ( NULL != getenv( "TMPDIR" ) && strlen( getenv( "TMPDIR" ) ) < FILENAME_LENGTH - 32 ) {
+ // The temporary paths go into the single-quoted SExtractor command below, so a TMPDIR with a
+ // single quote is ignored (frame_name and sex_config are checked for quotes above)
+ if ( NULL != getenv( "TMPDIR" ) && strlen( getenv( "TMPDIR" ) ) < FILENAME_LENGTH - 32 && NULL == strchr( getenv( "TMPDIR" ), '\'' ) ) {
   snprintf( tmp_dir_template, sizeof( tmp_dir_template ), "%s/vast_afq_XXXXXX", getenv( "TMPDIR" ) );
  } else {
   snprintf( tmp_dir_template, sizeof( tmp_dir_template ), "/tmp/vast_afq_XXXXXX" );

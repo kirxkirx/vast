@@ -827,7 +827,7 @@ function check_free_space() {
 
 
     # Check free space in the current directory
-    local free_space_kb
+    local free_space_kb free_space_gb
 
     # Use 'df -k .' for portability across Linux, macOS, and FreeBSD
     # May not work because if the volume name is long df will move the stats to the next line
@@ -882,14 +882,15 @@ function check_free_space() {
     fi
 
     
+    free_space_gb=$(awk -v kb="$free_space_kb" 'BEGIN {printf "%.1f", kb / (1024 * 1024)}')
     if [ "$free_space_kb" -ge "$required_space_kb_softlimit" ]; then
-        echo "server $HOSTNAME has sufficient free disk space available: $((free_space_kb / 1024)) MB at $dir_to_check"
+        echo "server $HOSTNAME has sufficient free disk space available: $free_space_gb GB at $dir_to_check"
         return 0
     elif [ "$free_space_kb" -ge "$required_space_kb_hardlimit" ]; then
-        echo "WARNING: server $HOSTNAME is low on disk space, only $((free_space_kb / 1024)) MB free at $dir_to_check"
+        echo "WARNING: server $HOSTNAME is low on disk space, only $free_space_gb GB free at $dir_to_check"
         return 0
     else
-        echo "ERROR: server $HOSTNAME is out of disk space, only $((free_space_kb / 1024)) MB free at $dir_to_check"
+        echo "ERROR: server $HOSTNAME is out of disk space, only $free_space_gb GB free at $dir_to_check"
         return 1
     fi
 }
@@ -2674,17 +2675,24 @@ if [ -z "$GAIA_DR2_CLIENT" ] || [ "$GAIA_DR2_CLIENT" = "auto" ];then
  fi
 fi
 export GAIA_DR2_CLIENT
+# The online services are followed by Gaia DR2 at the GAVO Data Center as the last resort of
+# the known-star check, unless GAIA_DR2_GAVO_FALLBACK=no (see query_gaia_dr2 in
+# util/transients/report_transient.sh)
+GAIA_DR2_GAVO_FALLBACK_TEXT=", then the GAVO TAP service as the last resort"
+if [ "$GAIA_DR2_GAVO_FALLBACK" = "no" ];then
+ GAIA_DR2_GAVO_FALLBACK_TEXT=""
+fi
 case "$GAIA_DR2_CLIENT" in
  local)
   echo "GAIA_DR2_CLIENT=$GAIA_DR2_CLIENT (lib/catalogs/local_star_catalog -> local copy: $(grep '^description=' lib/catalogs/gaia_dr2/catalog_info.txt | cut -d= -f2-))" ;;
  tycho2_ucac5)
   echo "GAIA_DR2_CLIENT=$GAIA_DR2_CLIENT (EXPERIMENTAL: lib/catalogs/local_star_catalog -> local Tycho-2 and UCAC5 copies)" ;;
  esa_tap)
-  echo "GAIA_DR2_CLIENT=$GAIA_DR2_CLIENT (lib/gaia_dr2_cone_search.sh -> ESA Gaia Archive TAP service, then VizieR)" ;;
+  echo "GAIA_DR2_CLIENT=$GAIA_DR2_CLIENT (lib/gaia_dr2_cone_search.sh -> ESA Gaia Archive TAP service, then VizieR$GAIA_DR2_GAVO_FALLBACK_TEXT)" ;;
  none)
   echo "GAIA_DR2_CLIENT=$GAIA_DR2_CLIENT (no known-star check of the candidates)" ;;
  *)
-  echo "GAIA_DR2_CLIENT=$GAIA_DR2_CLIENT (lib/vizquery -> VizieR $VIZIER_SITE, then the ESA Gaia Archive TAP service)" ;;
+  echo "GAIA_DR2_CLIENT=$GAIA_DR2_CLIENT (lib/vizquery -> VizieR $VIZIER_SITE, then the ESA Gaia Archive TAP service$GAIA_DR2_GAVO_FALLBACK_TEXT)" ;;
 esac | tee -a transient_factory_test31.txt
 if [ "$APASS_KNOWN_STAR_CHECK" = "yes" ];then
  echo "The APASS known-star check of the candidates is enabled with APASS_KNOWN_STAR_CHECK=yes (it needs CDS VizieR)" | tee -a transient_factory_test31.txt

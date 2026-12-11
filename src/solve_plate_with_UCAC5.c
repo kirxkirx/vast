@@ -508,22 +508,28 @@ int check_if_the_output_catalog_already_exist( char *fits_image_filename ) {
  return 0;
 }
 
-int write_wcs_catalog( char *fits_image_filename, struct detected_star *stars, int number_of_stars_in_wcs_catalog ) {
+int write_wcs_catalog( char *fits_image_filename, struct detected_star *stars, int number_of_stars_in_wcs_catalog, const char *wcs_catalog_filename ) {
  FILE *f;
  int i, fd, write_failed;
  mode_t catalog_mode, saved_umask;
  struct stat catalog_stat;
- char wcs_catalog_filename[FILENAME_LENGTH];
+ char default_catalog_filename[FILENAME_LENGTH];
  char temporary_catalog_filename[FILENAME_LENGTH + 32];
- guess_wcs_catalog_filename( wcs_catalog_filename, fits_image_filename );
- strncat( wcs_catalog_filename, ".ucac5", FILENAME_LENGTH - strlen( wcs_catalog_filename ) - 1 );
+ if ( wcs_catalog_filename == NULL ) {
+  guess_wcs_catalog_filename( default_catalog_filename, fits_image_filename );
+  strncat( default_catalog_filename, ".ucac5", sizeof( default_catalog_filename ) - strlen( default_catalog_filename ) - 1 );
+  wcs_catalog_filename= default_catalog_filename;
+ }
  if ( number_of_stars_in_wcs_catalog < 1 ) {
   fprintf( stderr, "ERROR: in write_wcs_catalog()  number_of_stars_in_wcs_catalog=%d\n", number_of_stars_in_wcs_catalog );
   return 1;
  }
  // Build beside the destination so a failed write leaves the previous
  // catalog intact and the final rename stays on the same filesystem.
- sprintf( temporary_catalog_filename, "%s.tmp.XXXXXX", wcs_catalog_filename );
+ if ( snprintf( temporary_catalog_filename, sizeof( temporary_catalog_filename ), "%s.tmp.XXXXXX", wcs_catalog_filename ) >= (int)sizeof( temporary_catalog_filename ) ) {
+  fprintf( stderr, "ERROR: output catalog path is too long\n" );
+  return 1;
+ }
  fd= mkstemp( temporary_catalog_filename );
  if ( fd < 0 ) {
   fprintf( stderr, "ERROR creating temporary catalog for %s\n", wcs_catalog_filename );
@@ -8168,9 +8174,10 @@ int main( int argc, char **argv ) {
  // Options for getopt()
  char *cvalue= NULL;
  char *env_forced_phot_calib_method= NULL;
- const char *const shortopt= "ni:f:";
+ const char *output_catalog= NULL;
+ const char *const shortopt= "ni:f:o:";
  const struct option longopt[]= {
-     { "no_photometric_catalog", 0, NULL, 'n' }, { "iterations", 1, NULL, 'i' }, { "fov", 1, NULL, 'f' }, { NULL, 0, NULL, 0 } }; // NULL string must be in the end
+     { "no_photometric_catalog", 0, NULL, 'n' }, { "iterations", 1, NULL, 'i' }, { "fov", 1, NULL, 'f' }, { "output_catalog", 1, NULL, 'o' }, { NULL, 0, NULL, 0 } }; // NULL string must be in the end
  int nextopt;
  /////////////////////////////////////
 
@@ -8241,7 +8248,7 @@ int main( int argc, char **argv ) {
  number_of_stars_in_wcs_catalog= 0; // =0 just in case
 
  if ( argc < 2 ) {
-  fprintf( stderr, "Usage: %s myfitsimage.fits [--fov APPROXIMATE_FIELD_OF_VIEW_ARCMIN] [--iterations NUMBER_OF_ITERATIONS] [--no_photometric_catalog]\n\nExamples: %s myfitsimage.fits\n          %s myfitsimage.fits -f 40\n", argv[0], argv[0], argv[0] );
+  fprintf( stderr, "Usage: %s myfitsimage.fits [--fov APPROXIMATE_FIELD_OF_VIEW_ARCMIN] [--iterations NUMBER_OF_ITERATIONS] [--no_photometric_catalog] [--output_catalog FILE]\nWith --output_catalog, compute a fresh match catalog and write it to FILE.\n\nExamples: %s myfitsimage.fits\n          %s myfitsimage.fits -f 40\n", argv[0], argv[0], argv[0] );
   return 1;
  }
 
@@ -8249,6 +8256,9 @@ int main( int argc, char **argv ) {
  fprintf( stderr, "Parsing command line arguments...\n" );
  while ( nextopt= getopt_long( argc, argv, shortopt, longopt, NULL ), nextopt != -1 ) {
   switch ( nextopt ) {
+  case 'o':
+   output_catalog= optarg;
+   break;
   case 'n':
    fprintf( stdout, "Option '-n' not using photometric catalogs, just stick with astrometry\n" );
    use_photometric_catalog= 0;
@@ -8289,6 +8299,11 @@ int main( int argc, char **argv ) {
   }
  }
 
+ if ( optind >= argc ) {
+  fprintf( stderr, "ERROR: missing input FITS image\n" );
+  return 1;
+ }
+
  // A deployment that calibrates magnitudes with the local Tycho-2 catalog
  // (util/calibrate_single_image_with_tycho2.sh keys on the same environment
  // variable) never reads the APASS columns of the output catalog, so skip
@@ -8319,7 +8334,7 @@ int main( int argc, char **argv ) {
  //
 
  // Check if the input file has already been processed
- if ( 1 == check_if_the_output_catalog_already_exist( fits_image_filename ) ) {
+ if ( output_catalog == NULL && 1 == check_if_the_output_catalog_already_exist( fits_image_filename ) ) {
   return 0;
  }
 
@@ -8921,7 +8936,7 @@ int main( int argc, char **argv ) {
  } // if ( use_photometric_catalog == 1 ) {
 
  // Write output
- if ( 0 != write_wcs_catalog( fits_image_filename, stars, number_of_stars_in_wcs_catalog ) ) {
+ if ( 0 != write_wcs_catalog( fits_image_filename, stars, number_of_stars_in_wcs_catalog, output_catalog ) ) {
   free( stars );
   return 1;
  }

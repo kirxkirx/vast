@@ -140,7 +140,10 @@ fi
 # Assertion 5: lightcurve-calibration PNG belongs to the lightcurve (mtime
 # compared against the per-ref calibration files -- the lightcurve PNG must be
 # older or same mtime, never newer than the per-ref files).
-FP_LC_CALIB_PNG=$(ls -t transient_report/calib_*.png 2>/dev/null | head -n1)
+# The per-ref plots transient_report/calib_ref_wcs_*.png match the same glob and
+# are written after the per-ref calibration files: picking the newest of them
+# failed this check whenever the per-ref step crossed a second boundary.
+FP_LC_CALIB_PNG=$(ls -t transient_report/calib_*.png 2>/dev/null | grep -v '/calib_ref_wcs_' | head -n1)
 if [ -n "$FP_LC_CALIB_PNG" ] && [ -f "$FP_LC_CALIB_PNG" ];then
  FP_LC_CALIB_PNG_MTIME=$(stat -c %Y "$FP_LC_CALIB_PNG" 2>/dev/null || stat -f %m "$FP_LC_CALIB_PNG" 2>/dev/null)
  for FP_REF_CALIB_FILE in calib.txt_param_ref_wcs_* ;do
@@ -170,11 +173,17 @@ fi
 # rows to candidates-transients.lst with the LC's line count at that moment,
 # then later configs may rewrite the LC with a different number of points.
 # Those rewrites are unrelated to the filter.
+# The markers are indented in report_transient.sh: patterns anchored at '^#'
+# extracted nothing, and this check passed without looking at any code.
 FP_FILTER_BLOCK=$(awk '
-  /^# -------- Forced-photometry-on-reference-images filter --------/ {in_block=1}
+  /^ *# -------- Forced-photometry-on-reference-images filter --------/ {in_block=1}
   in_block {print}
-  /^# -------- End forced-photometry-on-reference-images filter --------/ {exit}
+  /^ *# -------- End forced-photometry-on-reference-images filter --------/ {exit}
 ' util/transients/report_transient.sh)
+if [ -z "$FP_FILTER_BLOCK" ];then
+ TEST_PASSED=0
+ FAILED_TEST_CODES="$FAILED_TEST_CODES FORCEDPHOTREFFILTER012_NO_FILTER_BLOCK"
+fi
 if echo "$FP_FILTER_BLOCK" | grep -qE '>>[[:space:]]*"?\$(LIGHTCURVEFILE|i\b|LC_FILE|OUTFILE)' ;then
  TEST_PASSED=0
  FAILED_TEST_CODES="$FAILED_TEST_CODES FORCEDPHOTREFFILTER011_FILTER_WRITES_TO_LIGHTCURVE"
