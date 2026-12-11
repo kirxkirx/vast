@@ -5440,7 +5440,11 @@ warn-on-ratio threshold: ${WCS_QUALITY_RATIO_THRESHOLD}x reference
  # positions are NOT measured on its images. The unmw ingest applies the same
  # rule to the finished report, which also covers ERRORs raised after this block.
  # The hand-off file for the unmw ingest has one row per monitored position
- # and image: source_id image_basename JD mag err status camera
+ # and image: source_id image_basename JD mag err status camera; a measured
+ # row adds the geometry of the measurement: aperture_pix x_pix y_pix - the
+ # aperture diameter and the aperture centre in pixels (the unmw source
+ # pages show it on the image and per-source aperture limits use it; an
+ # older unmw ingest reads the first seven fields only)
  MONITORING_RAW_OUTPUT="transient_report/monitoring_raw_measurements.txt"
  MONITORING_FIELD_ERROR_LINE=""
  if [ -n "$MONITORING_POSITIONS_FILE" ] && [ -s "$MONITORING_POSITIONS_FILE" ];then
@@ -5607,11 +5611,13 @@ warn-on-ratio threshold: ${WCS_QUALITY_RATIO_THRESHOLD}x reference
      fi
      rm -f "$MONITORING_AMASS_TMP"
     fi
-    # Emit the hand-off rows: source_id image_basename JD mag err status camera
+    # Emit the hand-off rows:
+    # source_id image_basename JD mag err status camera aperture_pix x_pix y_pix
     if [ -s "$MONITORING_MEAS_TMP" ];then
      # list-mode output rows are: label X Y mag err status
-     awk -v img="$MONITORING_WCS" -v jd="$MONITORING_JD" -v cam="${CAMERA_SETTINGS:-unknown}" \
-         'NF >= 6 {printf "%s %s %s %s %s %s %s\n", $1, img, jd, $4, $5, $6, cam}' "$MONITORING_MEAS_TMP" >> "$MONITORING_RAW_OUTPUT"
+     # (an aperture value that is not a plain number is written as na)
+     awk -v img="$MONITORING_WCS" -v jd="$MONITORING_JD" -v cam="${CAMERA_SETTINGS:-unknown}" -v ap="$MONITORING_AP" \
+         'BEGIN {if (ap !~ /^[0-9]+([.][0-9]+)?$/) ap = "na"} NF >= 6 {printf "%s %s %s %s %s %s %s %s %s %s\n", $1, img, jd, $4, $5, $6, cam, ap, $2, $3}' "$MONITORING_MEAS_TMP" >> "$MONITORING_RAW_OUTPUT"
      echo "Source monitoring: $(grep -c '' "$MONITORING_PIXLIST") position(s) measured on $MONITORING_WCS (aperture $MONITORING_AP pix)" | tee -a transient_factory_test31.txt
     else
      echo "Source monitoring: WARNING - util/forced_photometry produced no output for $MONITORING_WCS" | tee -a transient_factory_test31.txt
