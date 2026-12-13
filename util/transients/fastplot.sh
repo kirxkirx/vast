@@ -150,21 +150,103 @@ if [ -z "$THE_FOUR_IMAGE_FILES" ];then
  echo "ERROR: cannot get THE_FOUR_IMAGE_FILES"
  exit 1
 fi
-N_FILE=0
-for FILE_TO_CHECK in $THE_FOUR_IMAGE_FILES ;do
- echo "Checking $FILE_TO_CHECK"
- check_file_exists "$FILE_TO_CHECK"
- N_FILE=$(( N_FILE + 1 ))
-done
-if [ $N_FILE -ne 4 ];then
- echo "ERROR: N_FILE = $N_FILE != 4"
+IFS=$' \t\n' read -r -d '' -a REPORTED_IMAGES <<< "$THE_FOUR_IMAGE_FILES"
+if [ "${#REPORTED_IMAGES[@]}" -ne 4 ];then
+ echo "ERROR: expected four images in the report, found ${#REPORTED_IMAGES[@]}"
  exit 1
 fi
-# We want to include the new epoch directory name in the output dir name as it contains the camera name in it
-IMG_DIR_WITH_CAMERA_NAME=$(echo "$THE_FOUR_IMAGE_FILES" | awk '{print $4}')
-IMG_DIR_WITH_CAMERA_NAME=$(dirname "$IMG_DIR_WITH_CAMERA_NAME")
-RAW_SECOND_EPOCH_IMG_DIR="$IMG_DIR_WITH_CAMERA_NAME"
-IMG_DIR_WITH_CAMERA_NAME=$(basename "$IMG_DIR_WITH_CAMERA_NAME")
+for IMG_IDX in 0 1 2 3 ;do
+ case "${REPORTED_IMAGES[$IMG_IDX]}" in
+  /*) ;;
+  *) REPORTED_IMAGES[$IMG_IDX]="$PWD/${REPORTED_IMAGES[$IMG_IDX]}" ;;
+ esac
+done
+
+# Keep the original upload name in the archive name even if its frames now
+# live in separate directories. Standalone runs can infer the work directory.
+REPORTED_UPLOAD_DIR=$(dirname "${REPORTED_IMAGES[3]}")
+IMG_DIR_WITH_CAMERA_NAME=$(basename "$REPORTED_UPLOAD_DIR")
+IMAGE_ROOTS=()
+IMAGE_ROOT="${IMAGE_DATA_ROOT:-${DATA_PROCESSING_ROOT:-}}"
+if [ -z "$IMAGE_ROOT" ] && [[ "$IMG_DIR_WITH_CAMERA_NAME" == img_* ]];then
+ IMAGE_ROOT=$(dirname "$REPORTED_UPLOAD_DIR")
+ case "${IMAGE_ROOT##*/}" in
+  good_wcs_fd_images|no_reference_image|other_images_to_delete) IMAGE_ROOT=$(dirname "$IMAGE_ROOT") ;;
+ esac
+fi
+for ROOT in "$IMAGE_ROOT" "${IMAGE_QUARANTINE_DIR:-}" ;do
+ [ -n "$ROOT" ] || continue
+ case "$ROOT" in
+  /*) IMAGE_ROOTS+=( "$ROOT" ) ;;
+  *) IMAGE_ROOTS+=( "$PWD/$ROOT" ) ;;
+ esac
+done
+
+upload_image_dirs() {
+ local directory upload root
+ directory=$(dirname "$1")
+ upload=${directory##*/}
+ printf '%s\n' "$directory"
+ [[ "$upload" == img_* ]] || return 0
+ for root in "${IMAGE_ROOTS[@]}" ;do
+  printf '%s\n' "$root/$upload" "$root/good_wcs_fd_images/$upload" \
+   "$root/no_reference_image/$upload" "$root/other_images_to_delete/$upload"
+ done
+}
+
+find_archived_image() {
+ local reported="$1" name exposure directory root reason candidate base
+ local -a directories names
+ name=${reported##*/}
+ name=${name%.fz}
+ exposure=${name#wcs_}
+ exposure=${exposure#fd_}
+ directories=()
+ names=()
+ while IFS= read -r directory ;do
+  directories+=( "$directory" )
+ done < <(upload_image_dirs "$reported")
+ # Quality-sorted frames are stored by basename in flat reason directories.
+ # The fixed-depth globs also work when any of these directories is a symlink.
+ for root in "${IMAGE_ROOTS[@]}" ;do
+  for reason in "$root"/frame_quality/{review,rejected}/* ;do
+   [ -d "$reason" ] || continue
+   directories+=( "$reason/good" "$reason" "$reason/bad" )
+  done
+ done
+ # Prefer a plate-solved copy even when an unsolved original still exists.
+ [[ "$name" == wcs_* ]] && names+=( "$name" )
+ names+=( "wcs_fd_$exposure" "wcs_$exposure" "$name" "fd_$exposure" "$exposure" )
+ for base in "${names[@]}" ;do
+  for directory in "${directories[@]}" ;do
+   for candidate in "$directory/$base" "$directory/$base.fz" ;do
+    [ -f "$candidate" ] || continue
+    # The archive directories may be links. New matches are regular FITS files.
+    if [ "$candidate" = "$reported" ] || [ ! -L "$candidate" ];then
+     printf '%s\n' "$candidate"
+     return 0
+    fi
+   done
+  done
+ done
+ return 1
+}
+
+IMAGE_FILES=( "${REPORTED_IMAGES[@]}" )
+for IMG_IDX in 0 1 2 3 ;do
+ REPORTED_DIR=${REPORTED_IMAGES[$IMG_IDX]%/*}
+ # References normally live in a separate tree, but a reference from an
+ # upload can have been sorted too.
+ if [ "$IMG_IDX" -ge 2 ] ||
+    { [ ! -f "${REPORTED_IMAGES[$IMG_IDX]}" ] && [[ "${REPORTED_DIR##*/}" == img_* ]]; };then
+  IMAGE_FILES[$IMG_IDX]=$(find_archived_image "${REPORTED_IMAGES[$IMG_IDX]}") || {
+   echo "ERROR: could not find ${REPORTED_IMAGES[$IMG_IDX]} or its calibrated copy in the image archives"
+   exit 1
+  }
+ fi
+ echo "Using ${IMAGE_FILES[$IMG_IDX]}"
+ check_file_exists "${IMAGE_FILES[$IMG_IDX]}"
+done
 
 #######################
 check_directory_exists "$VAST_DIR"
@@ -209,7 +291,7 @@ The transient position and magnitude listed above are the average of the values 
 *** Directory structure *** 
  * reference_platesolved_FITS/ - plate solved (WCS-calibrated) FITS images for the reference epoch, when the transient was weak or invisible.
  * new_platesolved_FITS/ - plate solved (WCS-calibrated) FITS images for the new epoch, when the transient was bright.
- * raw_new_FITS/ - uncalibrated new epoch FITS images (straight form the camera, before VaST processing)
+ * raw_new_FITS/ - original uncalibrated new epoch FITS images, when available
  * resampled_FITS/ - reference and new-epoch FITS images resampled to the standard 'North is Up, East is Left' orientation.
  * finder_charts_PNG/ - PNG finder charts generated from the reference and new-epoch images cantered on the transient.
  * animation_GIF/ - GIF animation of the reference and new-epoch images centered on the transient's location.
@@ -236,17 +318,18 @@ The above example assumes that VaST is installed in vast/ folder and this direct
 More information about VaST may be found at http://scan.sai.msu.ru/vast/
 " > "$OUTPUT_DIR"/readme.txt
 
-# copy raw images
-echo "Saving raw images from $RAW_SECOND_EPOCH_IMG_DIR to $OUTPUT_DIR/raw_new_FITS"
-check_directory_exists "$RAW_SECOND_EPOCH_IMG_DIR"
-RAW_FILES_TO_PLATESOLVE=$(ls "$RAW_SECOND_EPOCH_IMG_DIR" | grep -v -e '^fd_' -e '^wcs_')
-N_RAW_FILES=$(echo "$RAW_FILES_TO_PLATESOLVE" | wc -l)
-if [ $N_RAW_FILES -gt 1 ];then
- mkdir "$OUTPUT_DIR"/raw_new_FITS
- for RAW_FILE_TO_PLATESOLVE in $RAW_FILES_TO_PLATESOLVE ;do
-  cp -v "$RAW_SECOND_EPOCH_IMG_DIR/$RAW_FILE_TO_PLATESOLVE" "$OUTPUT_DIR"/raw_new_FITS
+# Copy the raw siblings when they are available, including after sorting.
+while IFS= read -r RAW_DIR ;do
+ for RAW_FILE in "$RAW_DIR"/*.{fit,fits,fts,FIT,FITS,FTS}{,.fz} ;do
+  [ -f "$RAW_FILE" ] && [ ! -L "$RAW_FILE" ] || continue
+  case "${RAW_FILE##*/}" in
+   fd_*|wcs_*) continue ;;
+  esac
+  [ ! -e "$OUTPUT_DIR/raw_new_FITS/${RAW_FILE##*/}" ] || continue
+  mkdir -p "$OUTPUT_DIR/raw_new_FITS" || exit 1
+  cp -v "$RAW_FILE" "$OUTPUT_DIR/raw_new_FITS/" || exit 1
  done
-fi
+done < <(upload_image_dirs "${REPORTED_IMAGES[3]}")
 
 
 # Function to plate-solve an image, generate finding charts, and copy results
@@ -256,31 +339,27 @@ process_image() {
  local INPUTFILE="$1"
  local DEST_SUBDIR="$2"
  check_file_exists "$INPUTFILE"
- local INPUTFILE_BASENAME
- INPUTFILE_BASENAME=$(basename "$INPUTFILE")
- # Remove .fz extension for compressed FITS files
- INPUTFILE_BASENAME="${INPUTFILE_BASENAME/.fz/}"
- local WCS_INPUTFILE
- WCS_INPUTFILE=wcs_$(basename "$INPUTFILE")
- WCS_INPUTFILE="${WCS_INPUTFILE/wcs_wcs_/wcs_}"
- WCS_INPUTFILE="${WCS_INPUTFILE/.fz/}"
- # If the input directory already contains a pre-solved version of this
- # image (e.g. wcs_fd_<base>.fits sitting next to fd_<base>.fits from a
- # previous pipeline run), feed that to util/wcs_image_calibration.sh
- # instead. wcs_image_calibration.sh recognises the WCS header and short-
- # circuits the slow Astrometry.net solve. If the pre-solved file is not
- # present, behaviour is unchanged.
- local INPUTFILE_DIR
- INPUTFILE_DIR=$(dirname "$INPUTFILE")
- local PRESOLVED_INPUTFILE="$INPUTFILE_DIR/$WCS_INPUTFILE"
- local CALIBRATION_INPUT="$INPUTFILE"
- if [ -f "$PRESOLVED_INPUTFILE" ]; then
-  echo "Found pre-solved image $PRESOLVED_INPUTFILE -- passing it to util/wcs_image_calibration.sh (fast path)"
-  CALIBRATION_INPUT="$PRESOLVED_INPUTFILE"
+ local INPUTFILE_BASENAME=${INPUTFILE##*/}
+ local WCS_INPUTFILE=wcs_${INPUTFILE_BASENAME#wcs_}
+ WCS_INPUTFILE=${WCS_INPUTFILE%.fz}
+ if [[ "$INPUTFILE_BASENAME" != wcs_* ]];then
+  # The reference directory may have a solved sibling of the report image.
+  local PRESOLVED_INPUTFILE
+  for PRESOLVED_INPUTFILE in "${INPUTFILE%/*}/$WCS_INPUTFILE" "${INPUTFILE%/*}/$WCS_INPUTFILE.fz" ;do
+   [ -f "$PRESOLVED_INPUTFILE" ] || continue
+   INPUTFILE="$PRESOLVED_INPUTFILE"
+   break
+  done
  fi
- util/wcs_image_calibration.sh "$CALIBRATION_INPUT"
- if [ $? -ne 0 ];then
-  echo "ERROR running util/wcs_image_calibration.sh $CALIBRATION_INPUT"
+ if [[ "${INPUTFILE##*/}" == wcs_* ]];then
+  # Use the archived WCS directly. Unpack into the disposable VaST copy.
+  if [[ "$INPUTFILE" == *.fz ]];then
+   util/funpack -O "$WCS_INPUTFILE" "$INPUTFILE" || exit 1
+  elif [ ! "$INPUTFILE" -ef "$WCS_INPUTFILE" ];then
+   cp -v "$INPUTFILE" "$WCS_INPUTFILE" || exit 1
+  fi
+ elif ! util/wcs_image_calibration.sh "$INPUTFILE" ;then
+  echo "ERROR running util/wcs_image_calibration.sh $INPUTFILE"
   exit 1
  fi
  check_file_exists "$WCS_INPUTFILE"
@@ -293,18 +372,16 @@ process_image() {
  check_file_exists r_"$WCS_INPUTFILE"
  cp -v r_"$WCS_INPUTFILE" "$OUTPUT_DIR"/resampled_FITS
  # Return the charts basename via global variable
- PROCESS_IMAGE_CHARTS_BASENAME="${INPUTFILE_BASENAME//./_}"
- ## Handle the case of the input image having wcs_ in their name
- PROCESS_IMAGE_CHARTS_BASENAME="${PROCESS_IMAGE_CHARTS_BASENAME/wcs_/}"
+ PROCESS_IMAGE_CHARTS_BASENAME="${WCS_INPUTFILE#wcs_}"
+ PROCESS_IMAGE_CHARTS_BASENAME="${PROCESS_IMAGE_CHARTS_BASENAME//./_}"
 }
 
 # make plate solved and resampled FITS images and finder charts
 # Image 1,2 = reference; Image 3,4 = new
 IMAGE_DEST_DIRS=( reference_platesolved_FITS reference_platesolved_FITS new_platesolved_FITS new_platesolved_FITS )
 CHARTS_BASENAMES=()
-for IMG_IDX in 1 2 3 4 ;do
- INPUTFILE=$(echo "$THE_FOUR_IMAGE_FILES" | awk "{print \$$IMG_IDX}")
- process_image "$INPUTFILE" "${IMAGE_DEST_DIRS[$IMG_IDX-1]}"
+for IMG_IDX in 0 1 2 3 ;do
+ process_image "${IMAGE_FILES[$IMG_IDX]}" "${IMAGE_DEST_DIRS[$IMG_IDX]}"
  CHARTS_BASENAMES+=( "$PROCESS_IMAGE_CHARTS_BASENAME" )
 done
 CHARTS_REF1_BASENAME="${CHARTS_BASENAMES[0]}"
