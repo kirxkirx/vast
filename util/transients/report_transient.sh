@@ -1177,7 +1177,10 @@ NETWORK_TIMING_MPCHECK_START=$(date +%s)
 # candidate to the online services.
 TEMP_FILE__UVCETI_OUTPUT=$(mktemp 2>/dev/null || echo "tempilefallback_UVCETI_OUTPUT_$$.tmp")
 RUN_UVCETI_CHECK="yes"
-if [ "$UV_CETI_CHECK" = "no" ] || [ ! -x util/transients/check_nearby_red_dwarf.sh ];then
+# Compact reporting skips this annotation. The Gaia DR2 veto, offline
+# variable-star lookup, and astcheck classification use their usual paths.
+if [ "$NMW_ARTSTAR_INJECTED_COMPACT_REPORT" = "yes" ] ||
+   [ "$UV_CETI_CHECK" = "no" ] || [ ! -x util/transients/check_nearby_red_dwarf.sh ];then
  RUN_UVCETI_CHECK="no"
 fi
 if [ -n "$THIS_IS_VAST_TEST" ] && [ ! -s lib/catalogs/gaia_dr3_nearby/catalog_info.txt ];then
@@ -1305,6 +1308,11 @@ if [ "$RUN_UVCETI_CHECK" = "yes" ] && [ -s "$TEMP_FILE__UVCETI_OUTPUT" ];then
 fi
 rm -f "$TEMP_FILE__UVCETI_OUTPUT"
 
+# The compact report ends after the discovery and catalog diagnostics.
+if [ "$NMW_ARTSTAR_INJECTED_COMPACT_REPORT" = "yes" ];then
+ echo "</pre>"
+else
+
 # Is the Online MPChecker search radius is not set - use the default one
 if [ -z "$ONLINE_MPCHECKER_BUTTON_ASTEROID_SEARCH_RADIUS_ARCMIN" ];then
  ONLINE_MPCHECKER_BUTTON_ASTEROID_SEARCH_RADIUS_ARCMIN=20
@@ -1411,6 +1419,7 @@ else
 fi
 
 echo "<br>"
+fi
 
 # no local exclusions speed-up for the tests
 if [ $SKIP_ALL_EXCLUSION_LISTS_FOR_THIS_TRANSIENT -eq 0 ] && [ -z "$THIS_IS_VAST_TEST" ];then

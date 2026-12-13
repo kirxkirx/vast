@@ -2460,10 +2460,18 @@ HOME= $HOME
 #######################################" | tee -a transient_factory_test31.txt
 #################################
 
+# Direct artificial-star runs must follow the same rule as the simulation
+# driver: a shared basename may refer to different injected pixels each time.
+if [ "$THIS_IS_ARTIFICIAL_STAR_TEST_DO_NO_ONLINE_VSX_SEARCH" = "1" ]; then
+ unset VAST_SEXTRACTOR_CACHE_DIR
+fi
+
 # Log whether the global SExtractor catalog cache is enabled or disabled.
 # The cache allows skipping SExtractor for reference images on subsequent runs
 # when the same SExtractor config is used, saving CPU time in multi-field operation.
-if [ -n "$VAST_SEXTRACTOR_CACHE_DIR" ] && [ -d "$VAST_SEXTRACTOR_CACHE_DIR" ]; then
+if [ "$THIS_IS_ARTIFICIAL_STAR_TEST_DO_NO_ONLINE_VSX_SEARCH" = "1" ] && [ -d "$NMW_ARTSTAR_REFERENCE_CACHE_DIR" ]; then
+ echo "SExtractor catalog cache: using a private artificial-star reference cache" | tee -a transient_factory_test31.txt
+elif [ -n "$VAST_SEXTRACTOR_CACHE_DIR" ] && [ -d "$VAST_SEXTRACTOR_CACHE_DIR" ]; then
  echo "SExtractor catalog cache: enabled, directory $VAST_SEXTRACTOR_CACHE_DIR" | tee -a transient_factory_test31.txt
 else
  echo "SExtractor catalog cache: disabled (VAST_SEXTRACTOR_CACHE_DIR not set or directory does not exist)" | tee -a transient_factory_test31.txt
@@ -2540,6 +2548,15 @@ if [ ! -e lib/catalogs/gaia_dr2 ] && [ ! -L lib/catalogs/gaia_dr2 ];then
   fi
  done
 fi
+# The artificial-star driver runs the clean-image purity baseline separately.
+# Only the opt-in run on its single injected directory uses compact reporting.
+unset NMW_ARTSTAR_INJECTED_COMPACT_REPORT
+if [ "$NMW_ARTSTAR_COMPACT_REPORT" = "yes" ] &&
+   [ "$THIS_IS_ARTIFICIAL_STAR_TEST_DO_NO_ONLINE_VSX_SEARCH" = "1" ] &&
+   [ "$#" -eq 1 ] && [[ "${1%/}" = *__artificialstars ]];then
+ export NMW_ARTSTAR_INJECTED_COMPACT_REPORT=yes
+fi
+
 # The same for the local copy of the Gaia DR3 nearby stars (parallax > 5 mas, built by
 # lib/install_local_copy_of_GaiaDR3_nearby_stars.sh) that serves the UV Ceti check of the
 # candidates, util/transients/check_nearby_red_dwarf.sh. Without it the check asks the ESA
@@ -2555,7 +2572,7 @@ if [ ! -e lib/catalogs/gaia_dr3_nearby ] && [ ! -L lib/catalogs/gaia_dr3_nearby 
   fi
  done
 fi
-if [ "$UV_CETI_CHECK" != "no" ];then
+if [ "$NMW_ARTSTAR_INJECTED_COMPACT_REPORT" != "yes" ] && [ "$UV_CETI_CHECK" != "no" ];then
  if [ -s lib/catalogs/gaia_dr3_nearby/catalog_info.txt ];then
   echo "UV Ceti check of the candidates: reading the local copy of the Gaia DR3 nearby stars" | tee -a transient_factory_test31.txt
  else
@@ -2733,9 +2750,12 @@ for SUSPICIOUS_FILE in 1 2 3 4 5 6 7 8 9 10 11 12 ;do
  fi
 done
 
-# Check if we are expected to produce PNG images or just text
+# Compact runs skip the chart generation and its plotting-library probe.
 MAKE_PNG_PLOTS="yes"
-if [ -x lib/test_libpng_justtest_nomovepgplot.sh ];then
+if [ "$NMW_ARTSTAR_INJECTED_COMPACT_REPORT" = "yes" ];then
+ MAKE_PNG_PLOTS="no"
+ echo "Compact artificial-star report enabled for injected images" | tee -a transient_factory_test31.txt
+elif [ -x lib/test_libpng_justtest_nomovepgplot.sh ];then
  lib/test_libpng_justtest_nomovepgplot.sh 
  if [ $? -ne 0 ];then
   MAKE_PNG_PLOTS="no"
@@ -3934,7 +3954,14 @@ SECOND_EPOCH__SECOND_IMAGE=$SECOND_EPOCH__SECOND_IMAGE" | tee -a transient_facto
   # (which runs after clean_data.sh, so cached files are not deleted).
   # Here we only compute CONFIG_HASH, needed later by the cache save section.
   CONFIG_HASH=""
-  if [ -n "$VAST_SEXTRACTOR_CACHE_DIR" ] && [ -d "$VAST_SEXTRACTOR_CACHE_DIR" ]; then
+  ARTSTAR_REFERENCE_CACHE_PATHS=""
+  if [ "$THIS_IS_ARTIFICIAL_STAR_TEST_DO_NO_ONLINE_VSX_SEARCH" = "1" ] && [ -d "$NMW_ARTSTAR_REFERENCE_CACHE_DIR" ]; then
+   # Give the restore hook only the reference paths. Clear its previous run
+   # record so an early VaST exit cannot publish entries from an earlier pass.
+   if : > "$NMW_ARTSTAR_REFERENCE_CACHE_DIR/reference-keys"; then
+    ARTSTAR_REFERENCE_CACHE_PATHS=$(printf '%s\n%s' "$REFERENCE_EPOCH__FIRST_IMAGE" "$REFERENCE_EPOCH__SECOND_IMAGE")
+   fi
+  elif [ -n "$VAST_SEXTRACTOR_CACHE_DIR" ] && [ -d "$VAST_SEXTRACTOR_CACHE_DIR" ]; then
    CONFIG_HASH=$(compute_md5_of_file "$SEXTRACTOR_CONFIG_FILE")
    if [ -z "$CONFIG_HASH" ]; then
     echo "SExtractor catalog cache: disabled (md5sum/md5 not available)" | tee -a transient_factory_test31.txt
@@ -3966,7 +3993,9 @@ SECOND_EPOCH__SECOND_IMAGE=$SECOND_EPOCH__SECOND_IMAGE" | tee -a transient_facto
   echo "
   ./vast $VAST_OPTION_NOFLAGIMAGE --starmatchraius $STARMATCH_RADIUS_PIX --matchstarnumber 500 --selectbestaperture --sysrem $SYSREM_ITERATIONS --type 4 --maxsextractorflag 99 --UTC --nofind --nojdkeyword $REFERENCE_EPOCH__FIRST_IMAGE $REFERENCE_EPOCH__SECOND_IMAGE $SECOND_EPOCH__FIRST_IMAGE $SECOND_EPOCH__SECOND_IMAGE
   " | tee -a transient_factory_test31.txt
-  VAST_MIN_NEW_IMAGE_BRIGHT_STAR_PERCENT="$MIN_NEW_IMAGE_BRIGHT_STAR_PERCENT" VAST_BRIGHT_STAR_CHECK_IMAGE_MASK="$BRIGHT_STAR_CHECK_IMAGE_MASK" \
+  NMW_ARTSTAR_REFERENCE_CACHE_PATHS="$ARTSTAR_REFERENCE_CACHE_PATHS" \
+   NMW_ARTSTAR_REFERENCE_CACHE_FLAG_OPTION="$VAST_OPTION_NOFLAGIMAGE" \
+   VAST_MIN_NEW_IMAGE_BRIGHT_STAR_PERCENT="$MIN_NEW_IMAGE_BRIGHT_STAR_PERCENT" VAST_BRIGHT_STAR_CHECK_IMAGE_MASK="$BRIGHT_STAR_CHECK_IMAGE_MASK" \
    ./vast $VAST_OPTION_NOFLAGIMAGE --starmatchraius $STARMATCH_RADIUS_PIX --matchstarnumber 500 --selectbestaperture --sysrem $SYSREM_ITERATIONS --type 4 --maxsextractorflag 99 --UTC --nofind --nojdkeyword "$REFERENCE_EPOCH__FIRST_IMAGE" "$REFERENCE_EPOCH__SECOND_IMAGE" "$SECOND_EPOCH__FIRST_IMAGE" "$SECOND_EPOCH__SECOND_IMAGE" &> vast_output_$$.tmp
   VAST_EXIT_CODE=$?
   if [ -n "$MIN_NEW_IMAGE_BRIGHT_STAR_PERCENT" ];then
@@ -4103,7 +4132,13 @@ SECOND_EPOCH__SECOND_IMAGE=$SECOND_EPOCH__SECOND_IMAGE" | tee -a transient_facto
   # After a successful VaST run, save the catalogs and aperture files for reference
   # images to the cache directory so they can be reused on subsequent runs with the
   # same SExtractor config. Uses atomic write (cp to .tmp, then mv) for concurrency safety.
-  if [ -n "$VAST_SEXTRACTOR_CACHE_DIR" ] && [ -n "$CONFIG_HASH" ]; then
+  # A run that reported a late error can still yield a useful search result,
+  # but only a clean extraction may populate the cache for future trials.
+  if [ -n "$ARTSTAR_REFERENCE_CACHE_PATHS" ] && [ "$VAST_EXIT_CODE" -eq 0 ]; then
+   NMW_ARTSTAR_REFERENCE_CACHE_PATHS="$ARTSTAR_REFERENCE_CACHE_PATHS" \
+    NMW_ARTSTAR_REFERENCE_CACHE_FLAG_OPTION="$VAST_OPTION_NOFLAGIMAGE" \
+    lib/restore_cached_sextractor_catalogs.sh --save-references | tee -a transient_factory_test31.txt
+  elif [ -n "$VAST_SEXTRACTOR_CACHE_DIR" ] && [ -n "$CONFIG_HASH" ]; then
    CACHE_SUBDIR="$VAST_SEXTRACTOR_CACHE_DIR/$CONFIG_HASH"
    mkdir -p "$CACHE_SUBDIR"
    for CACHE_REF_IMAGE in "$REFERENCE_EPOCH__FIRST_IMAGE" "$REFERENCE_EPOCH__SECOND_IMAGE" ; do
@@ -4916,45 +4951,6 @@ util/solve_plate_with_UCAC5 --iterations $UCAC5_PLATESOLVE_ITERATIONS $REFERENCE
   FILTER_START_UNIXSEC=$(date +%s)
   cp -v candidates-transients.lst DEBUG_BACKUP_candidates-transients.lst
   echo "Applying consolidated magnitude filters..." | tee -a transient_factory_test31.txt
-  ### ===> MAGNITUDE LIMITS HARDCODED HERE <===
-  # Consolidated magnitude filter: applies faint cutoff, bright cutoff, epoch2 mag difference,
-  # epoch1 mag difference, and small-amplitude flare filter in a single pass per candidate.
-  # This replaces 6 separate loops that each re-read the lightcurve files.
-  for i in $(awk '{print $1}' candidates-transients.lst) ;do
-   NLINES=$(wc -l < "$i")
-   TAIL2_MAG=$(tail -n2 "$i" | awk '{print $2}')
-   # Convert newlines/tabs to spaces for awk processing
-   TAIL2_MAG_ONELINE=${TAIL2_MAG//[$'\t\r\n ']/ }
-   # Faint magnitude cutoff: average of last 2 mags > faint limit?
-   TEST=$(echo "$TAIL2_MAG_ONELINE" | awk -v var="$FILTER_FAINT_MAG_CUTOFF_TRANSIENT_SEARCH" '{print ((($1+$2)/2>var)?1:0)}')
-   if [ $TEST -ne 0 ];then continue ;fi
-   # Bright magnitude cutoff: average of last 2 mags < bright limit?
-   TEST=$(echo "$TAIL2_MAG_ONELINE" | awk -v var="$FILTER_BRIGHT_MAG_CUTOFF_TRANSIENT_SEARCH" '{print ((($1+$2)/2<var)?1:0)}')
-   if [ $TEST -ne 0 ];then continue ;fi
-   # Epoch 2 mag difference: |mag1 - mag2| > 0.4?
-   TEST=$(echo "$TAIL2_MAG_ONELINE" | awk '{d=$1-$2; if(d<0)d=-d; if(d>0.4) print 1; else print 0}')
-   if [ $TEST -ne 0 ];then continue ;fi
-   # Epoch 1 mag difference (only for 4+ line lightcurves with two reference images)
-   if [ $NLINES -ge 4 ];then
-    HEAD2_MAG=$(head -n2 "$i" | awk '{print $2}')
-    HEAD2_MAG_ONELINE=${HEAD2_MAG//[$'\t\r\n ']/ }
-    TEST=$(echo "$HEAD2_MAG_ONELINE" | awk '{d=$1-$2; if(d<0)d=-d; if(d>1.0) print 1; else print 0}')
-    if [ $TEST -ne 0 ];then continue ;fi
-   fi
-   # Small-amplitude flare filter (only for 3+ line lightcurves)
-   if [ $NLINES -ge 3 ];then
-    FIRSTEPOCH_MAG=$(head -n1 "$i" | awk '{print $2}')
-    MEANMAGSECONDEPOCH=$(echo "$TAIL2_MAG_ONELINE" | awk '{print ($1+$2)/2}')
-    TEST=$(echo "$FIRSTEPOCH_MAG" "$MEANMAGSECONDEPOCH" | awk '{if ( ($1-$2)<0.5 ) print 1; else print 0}')
-    if [ $TEST -ne 0 ];then continue ;fi
-   fi
-   grep "$i" candidates-transients.lst | head -n1
-  done > candidates-transients.tmp ; mv candidates-transients.tmp candidates-transients.lst
-  record_timing "      FILTER_MAGNITUDE_CONSOLIDATED" "$FILTER_START_UNIXSEC"
-
-  ############################################
-  # Remove candidates close to frame edge
-  FILTER_START_UNIXSEC=$(date +%s)
   # here we assume that all images are the samesize as $SECOND_EPOCH__SECOND_IMAGE
   IMG_SIZE_STR=$(lib/astrometry/get_image_dimentions "$SECOND_EPOCH__SECOND_IMAGE")
   DIMX=$(echo "$IMG_SIZE_STR" | awk '{print $2}')
@@ -4972,32 +4968,83 @@ util/solve_plate_with_UCAC5 --iterations $UCAC5_PLATESOLVE_ITERATIONS $REFERENCE
    echo "ERROR in $0 -- DIMY=$DIMY seems too small" | tee -a transient_factory_test31.txt
    continue
   fi
-  ### ===> IMAGE EDGE OFFSET HARDCODED HERE <===
-  for i in $(cat candidates-transients.lst | awk '{print $1}') ;do
-   cat "$i" | awk "{if ( \$4>$FRAME_EDGE_OFFSET_PIX && \$4<$DIMX-$FRAME_EDGE_OFFSET_PIX && \$5>$FRAME_EDGE_OFFSET_PIX && \$5<$DIMY-$FRAME_EDGE_OFFSET_PIX ) print \"YES\"; else print \"NO\" }" | grep -q 'NO'
-   if [ $? -ne 0 ];then
-    # If there was no "NO" answer for any of the lines
+  # Avoid a pipeline of tail/head, awk and grep processes per candidate.
+  # Write separately so a missing helper, malformed lightcurve or unsupported
+  # filename runs *all* original cuts on the untouched input, in input order.
+  if [ -r util/transients/filter_transient_candidates.awk ] &&
+     awk -f util/transients/filter_transient_candidates.awk candidates-transients.lst \
+         "$DIMX" "$DIMY" "$FRAME_EDGE_OFFSET_PIX" \
+         "$FILTER_BRIGHT_MAG_CUTOFF_TRANSIENT_SEARCH" "$FILTER_FAINT_MAG_CUTOFF_TRANSIENT_SEARCH" \
+         "$SECOND_EPOCH__FIRST_IMAGE" "$SECOND_EPOCH__SECOND_IMAGE" > candidates-transients.tmp &&
+     mv candidates-transients.tmp candidates-transients.lst ;then
+   record_timing "      FILTER_MAGNITUDE_EDGE_SECOND_EPOCH" "$FILTER_START_UNIXSEC"
+  else
+   ### ===> MAGNITUDE LIMITS HARDCODED HERE <===
+   # Consolidated magnitude filter: applies faint cutoff, bright cutoff, epoch2 mag difference,
+   # epoch1 mag difference, and small-amplitude flare filter in a single pass per candidate.
+   # This replaces 6 separate loops that each re-read the lightcurve files.
+   for i in $(awk '{print $1}' candidates-transients.lst) ;do
+    NLINES=$(wc -l < "$i")
+    TAIL2_MAG=$(tail -n2 "$i" | awk '{print $2}')
+    # Convert newlines/tabs to spaces for awk processing
+    TAIL2_MAG_ONELINE=${TAIL2_MAG//[$'\t\r\n ']/ }
+    # Faint magnitude cutoff: average of last 2 mags > faint limit?
+    TEST=$(echo "$TAIL2_MAG_ONELINE" | awk -v var="$FILTER_FAINT_MAG_CUTOFF_TRANSIENT_SEARCH" '{print ((($1+$2)/2>var)?1:0)}')
+    if [ $TEST -ne 0 ];then continue ;fi
+    # Bright magnitude cutoff: average of last 2 mags < bright limit?
+    TEST=$(echo "$TAIL2_MAG_ONELINE" | awk -v var="$FILTER_BRIGHT_MAG_CUTOFF_TRANSIENT_SEARCH" '{print ((($1+$2)/2<var)?1:0)}')
+    if [ $TEST -ne 0 ];then continue ;fi
+    # Epoch 2 mag difference: |mag1 - mag2| > 0.4?
+    TEST=$(echo "$TAIL2_MAG_ONELINE" | awk '{d=$1-$2; if(d<0)d=-d; if(d>0.4) print 1; else print 0}')
+    if [ $TEST -ne 0 ];then continue ;fi
+    # Epoch 1 mag difference (only for 4+ line lightcurves with two reference images)
+    if [ $NLINES -ge 4 ];then
+     HEAD2_MAG=$(head -n2 "$i" | awk '{print $2}')
+     HEAD2_MAG_ONELINE=${HEAD2_MAG//[$'\t\r\n ']/ }
+     TEST=$(echo "$HEAD2_MAG_ONELINE" | awk '{d=$1-$2; if(d<0)d=-d; if(d>1.0) print 1; else print 0}')
+     if [ $TEST -ne 0 ];then continue ;fi
+    fi
+    # Small-amplitude flare filter (only for 3+ line lightcurves)
+    if [ $NLINES -ge 3 ];then
+     FIRSTEPOCH_MAG=$(head -n1 "$i" | awk '{print $2}')
+     MEANMAGSECONDEPOCH=$(echo "$TAIL2_MAG_ONELINE" | awk '{print ($1+$2)/2}')
+     TEST=$(echo "$FIRSTEPOCH_MAG" "$MEANMAGSECONDEPOCH" | awk '{if ( ($1-$2)<0.5 ) print 1; else print 0}')
+     if [ $TEST -ne 0 ];then continue ;fi
+    fi
     grep "$i" candidates-transients.lst | head -n1
-   fi
-  done > candidates-transients.tmp ; mv candidates-transients.tmp candidates-transients.lst
-  record_timing "      FILTER_FRAME_EDGE" "$FILTER_START_UNIXSEC"
-  ############################################
+   done > candidates-transients.tmp ; mv candidates-transients.tmp candidates-transients.lst
+   record_timing "      FILTER_MAGNITUDE_CONSOLIDATED" "$FILTER_START_UNIXSEC"
 
-  FILTER_START_UNIXSEC=$(date +%s)
-  # Make sure each candidate is detected on the two second-epoch images, not any other combination
-  for i in $(cat candidates-transients.lst | awk '{print $1}') ;do
-   grep -q "$SECOND_EPOCH__FIRST_IMAGE" "$i"
-   if [ $? -ne 0 ];then
-    continue
-   fi
-   grep -q "$SECOND_EPOCH__SECOND_IMAGE" "$i"
-   if [ $? -ne 0 ];then
-    continue
-   fi
-   grep "$i" candidates-transients.lst | head -n1
-  done > candidates-transients.tmp ; mv candidates-transients.tmp candidates-transients.lst
-  record_timing "      FILTER_SECOND_EPOCH_VERIFY" "$FILTER_START_UNIXSEC"
+   ############################################
+   # Remove candidates close to frame edge
+   FILTER_START_UNIXSEC=$(date +%s)
+   ### ===> IMAGE EDGE OFFSET HARDCODED HERE <===
+   for i in $(cat candidates-transients.lst | awk '{print $1}') ;do
+    cat "$i" | awk "{if ( \$4>$FRAME_EDGE_OFFSET_PIX && \$4<$DIMX-$FRAME_EDGE_OFFSET_PIX && \$5>$FRAME_EDGE_OFFSET_PIX && \$5<$DIMY-$FRAME_EDGE_OFFSET_PIX ) print \"YES\"; else print \"NO\" }" | grep -q 'NO'
+    if [ $? -ne 0 ];then
+     # If there was no "NO" answer for any of the lines
+     grep "$i" candidates-transients.lst | head -n1
+    fi
+   done > candidates-transients.tmp ; mv candidates-transients.tmp candidates-transients.lst
+   record_timing "      FILTER_FRAME_EDGE" "$FILTER_START_UNIXSEC"
+   ############################################
 
+   FILTER_START_UNIXSEC=$(date +%s)
+   # Make sure each candidate is detected on the two second-epoch images, not any other combination
+   for i in $(cat candidates-transients.lst | awk '{print $1}') ;do
+    grep -q "$SECOND_EPOCH__FIRST_IMAGE" "$i"
+    if [ $? -ne 0 ];then
+     continue
+    fi
+    grep -q "$SECOND_EPOCH__SECOND_IMAGE" "$i"
+    if [ $? -ne 0 ];then
+     continue
+    fi
+    grep "$i" candidates-transients.lst | head -n1
+   done > candidates-transients.tmp ; mv candidates-transients.tmp candidates-transients.lst
+   record_timing "      FILTER_SECOND_EPOCH_VERIFY" "$FILTER_START_UNIXSEC"
+
+  fi
   record_timing "    CANDIDATE_FILTERING_TOTAL" "$CANDIDATE_FILTERING_TOTAL_START_UNIXSEC"
 
   ### Prepare the exclusion lists for this field
@@ -5312,7 +5359,9 @@ warn-on-ratio threshold: ${WCS_QUALITY_RATIO_THRESHOLD}x reference
     # make_astrometric_residuals_plot prefers the Python plotter and falls back
     # to the PGPLOT C tool. If neither produces a plot we emit a WARNING so the
     # absence is visible in the log rather than silently swallowed.
-    if [ -f lib/plot_astrometric_residuals_xy.py ] || [ -x lib/plot_astrometric_residuals_xy ];then
+    if [ "$NMW_ARTSTAR_INJECTED_COMPACT_REPORT" = "yes" ];then
+     echo "Compact artificial-star report: skipping astrometric residual plots" >> transient_factory_test31.txt
+    elif [ -f lib/plot_astrometric_residuals_xy.py ] || [ -x lib/plot_astrometric_residuals_xy ];then
      echo "<br><b>Astrometric residual vector field (catalog-matched stars):</b><br>" >> transient_factory_test31.txt
      for WCS_RES_IMG_FOR_PLOT in "$REFERENCE_EPOCH__FIRST_IMAGE" "$REFERENCE_EPOCH__SECOND_IMAGE" "$SECOND_EPOCH__FIRST_IMAGE" "$SECOND_EPOCH__SECOND_IMAGE" ; do
       if [ -z "$WCS_RES_IMG_FOR_PLOT" ];then

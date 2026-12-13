@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 
 import os
+import math
 import numpy as np
 from astropy.io import fits
 import argparse
@@ -23,7 +24,7 @@ def flux_to_amplitude(flux, sigma):
     """
     return flux / (2 * np.pi * sigma * sigma)
 
-def make_gaussian_source(shape, x_mean, y_mean, flux, fwhm=2.355, dtype=np.float64):
+def make_gaussian_source(shape, x_mean, y_mean, flux, fwhm=2.355, dtype=np.float64, x0=0, y0=0):
     """
     Create a 2D Gaussian source with specified flux and FWHM.
     
@@ -39,6 +40,8 @@ def make_gaussian_source(shape, x_mean, y_mean, flux, fwhm=2.355, dtype=np.float
         Full Width at Half Maximum of the Gaussian
     dtype : numpy.dtype
         Data type of the output array
+    x0, y0 : int
+        Pixel coordinates of the lower-index corner of the output array.
     
     Returns
     -------
@@ -46,6 +49,8 @@ def make_gaussian_source(shape, x_mean, y_mean, flux, fwhm=2.355, dtype=np.float
         2D array containing the Gaussian source
     """
     y, x = np.indices(shape)
+    x += x0
+    y += y0
     
     # Convert FWHM to sigma
     sigma = fwhm_to_sigma(fwhm)
@@ -177,17 +182,26 @@ def insert_artificial_star(source_file_path, modified_file_path, x_list, y_list,
     image_shape = star_field.shape
     artificial_star_image = np.zeros_like(star_field, dtype=np.float64)
 
+    ny, nx = image_shape
+    sigma = fwhm_to_sigma(fwhm)
     for x, y, flux in zip(x_list, y_list, flux_list):
-        # Create Gaussian source (in float64 for precision)
-        star_image = make_gaussian_source(
-            image_shape,
-            x_mean=x,
-            y_mean=y,
-            flux=flux,
-            fwhm=fwhm,
-            dtype=np.float64
+        x0, y0, x1, y1 = 0, 0, nx, ny
+        # Beyond 40 sigma along either axis exp(-800) already rounds to zero
+        # in float64. Evaluate all contributing pixels in absolute image
+        # coordinates, retaining the original addition order for overlaps.
+        # A nonfinite position, width or amplitude can affect distant pixels.
+        if math.isfinite(sigma) and sigma > 0 and math.isfinite(flux_to_amplitude(flux, sigma)):
+            radius = 40.0 * sigma
+            bounds = (x - radius, x + radius, y - radius, y + radius)
+            if all(map(math.isfinite, bounds)):
+                x0 = min(nx, max(0, math.floor(bounds[0])))
+                x1 = min(nx, max(0, math.ceil(bounds[1]) + 1))
+                y0 = min(ny, max(0, math.floor(bounds[2])))
+                y1 = min(ny, max(0, math.ceil(bounds[3]) + 1))
+
+        artificial_star_image[y0:y1, x0:x1] += make_gaussian_source(
+            (y1 - y0, x1 - x0), x, y, flux, fwhm, x0=x0, y0=y0
         )
-        artificial_star_image += star_image
 
     # Add artificial stars to the image
     modified_star_field = star_field + artificial_star_image

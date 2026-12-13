@@ -46,6 +46,19 @@
 
 static LONG		*cleanvictim;
 
+/* Most CLEAN comparisons need only the centroids and major axis. Keep them
+ * together at their original precision so the radius scan touches less
+ * memory. mergeobject() leaves this geometry and the computed ycmax intact.
+ */
+typedef struct
+  {
+  double mx, my;
+  float a;
+  } cleangeometry;
+
+static cleangeometry	*cleangeometries;
+static int		*clean_ycmax, cleancapacity;
+
 objliststruct	*cleanobjlist;
 
 /******************************* initclean **********************************
@@ -65,6 +78,7 @@ void	initclean(void)
   cleanobjlist->obj = NULL;
   cleanobjlist->plist = NULL;
   cleanobjlist->nobj = cleanobjlist->npix = 0;
+  cleancapacity = 0;
 
   return;
   }
@@ -81,9 +95,11 @@ VERSION 03/07/97
  ***/
 void	endclean(void)
   {
-  if (prefs.clean_flag)
-    free(cleanvictim);
-  free(cleanobjlist);
+  QFREE(cleanvictim);
+  QFREE(cleangeometries);
+  QFREE(clean_ycmax);
+  free(cleanobjlist->obj);
+  QFREE(cleanobjlist);
   return;
   }
 
@@ -112,15 +128,15 @@ int	clean(picstruct *field, picstruct *dfield, int objnb,
   ampin = objin->fdflux/(2*unitareain*objin->abcor);
   alphain = (pow(ampin/objin->dthresh, 1.0/beta)-1)*unitareain/objin->fdnpix;
   j=0;
-  obj = cleanobjlist->obj;
-  for (i=0; i<cleanobjlist->nobj; i++, obj++)
+  for (i=0; i<cleanobjlist->nobj; i++)
     {
-    dx = objin->mx - obj->mx;
-    dy = objin->my - obj->my;
-    rlim = objin->a+obj->a;
+    dx = objin->mx - cleangeometries[i].mx;
+    dy = objin->my - cleangeometries[i].my;
+    rlim = objin->a+cleangeometries[i].a;
     rlim *= rlim;
     if (dx*dx+dy*dy<rlim*CLEAN_ZONE*CLEAN_ZONE)
       {
+      obj = &cleanobjlist->obj[i];
       if (obj->fdflux < objin->fdflux)
         {
         val = 1+alphain*(objin->cxx*dx*dx+objin->cyy*dy*dy+objin->cxy*dx*dy);
@@ -192,6 +208,17 @@ int	clean(picstruct *field, picstruct *dfield, int objnb,
   }
 
 
+/* Guard the allocation size and keep the existing CLEAN memory diagnostic. */
+static void *grow_clean_array(void *array, size_t count, size_t element_size)
+  {
+  if (count > (size_t)-1 / element_size
+      || !(array = realloc(array, count * element_size)))
+    error(EXIT_FAILURE, "Not enough memory for ", "CLEANing");
+
+  return array;
+  }
+
+
 /******************************* addcleanobj ********************************/
 /*
 Add an object to the "cleanobjlist".
@@ -199,21 +226,33 @@ Add an object to the "cleanobjlist".
 void	addcleanobj(objstruct *objin)
 
   {
-   int		margin, y;
+   int		capacity, margin, slot, y;
    float	hh1,hh2;
 
-/*Update the object list */
-  if (cleanobjlist->nobj)
+  slot = cleanobjlist->nobj;
+/* Grow only as needed on sparse images. Double the capacity up to the
+ * configured limit to avoid resizing the stack on each insertion or removal.
+ * sortit() makes room before adding when the stack reaches that limit.
+ */
+  if (slot == cleancapacity)
     {
-    if (!(cleanobjlist->obj = (objstruct *)realloc(cleanobjlist->obj,
-		    (++cleanobjlist->nobj) * sizeof(objstruct))))
-      error(EXIT_FAILURE, "Not enough memory for ", "CLEANing");
-    }
-  else
-    {
-    if (!(cleanobjlist->obj = (objstruct *)malloc((++cleanobjlist->nobj)
-		    * sizeof(objstruct))))
-      error(EXIT_FAILURE, "Not enough memory for ", "CLEANing");
+    if (!cleancapacity)
+      capacity = prefs.clean_stacksize < 16 ? prefs.clean_stacksize : 16;
+    else if (cleancapacity <= prefs.clean_stacksize/2)
+      capacity = 2*cleancapacity;
+    else
+      capacity = prefs.clean_stacksize;
+    if (slot >= capacity)
+      error(EXIT_FAILURE, "*Internal Error*: CLEAN stack is full ",
+          "in addcleanobj()");
+
+    cleanobjlist->obj = grow_clean_array(cleanobjlist->obj, capacity,
+        sizeof(*cleanobjlist->obj));
+    clean_ycmax = grow_clean_array(clean_ycmax, capacity, sizeof(*clean_ycmax));
+    if (prefs.clean_flag)
+      cleangeometries = grow_clean_array(cleangeometries, capacity,
+          sizeof(*cleangeometries));
+    cleancapacity = capacity;
     }
 
 /* Compute the max. vertical extent of the object: */
@@ -231,7 +270,15 @@ void	addcleanobj(objstruct *objin)
   if ((y=(int)(objin->my+0.49999)-prefs.cleanmargin)<objin->ycmin)
     objin->ycmin = y;
 
-  cleanobjlist->obj[cleanobjlist->nobj-1] = *objin;
+  cleanobjlist->obj[slot] = *objin;
+  clean_ycmax[slot] = objin->ycmax;
+  if (prefs.clean_flag)
+    {
+    cleangeometries[slot].mx = objin->mx;
+    cleangeometries[slot].my = objin->my;
+    cleangeometries[slot].a = objin->a;
+    }
+  cleanobjlist->nobj++;
 
   return;
   }
@@ -305,21 +352,42 @@ void	subcleanobj(int objnb)
 
   {
 /* Update the object list */
-  if (objnb>=cleanobjlist->nobj)
+  if (objnb<0 || objnb>=cleanobjlist->nobj)
     error(EXIT_FAILURE, "*Internal Error*: no CLEAN object to remove ",
 	"in subcleanobj()");
 
-  if (--cleanobjlist->nobj)
+/* Keep both caches in the same stack order as the objects. Retain the
+ * allocation across removals, including when the stack becomes empty.
+ */
+  if (--cleanobjlist->nobj != objnb)
     {
-    if (cleanobjlist->nobj != objnb)
-      cleanobjlist->obj[objnb] = cleanobjlist->obj[cleanobjlist->nobj];
-    if (!(cleanobjlist->obj = (objstruct *)realloc(cleanobjlist->obj,
-		    cleanobjlist->nobj * sizeof(objstruct))))
-      error(EXIT_FAILURE, "Not enough memory for ", "CLEANing");
+    cleanobjlist->obj[objnb] = cleanobjlist->obj[cleanobjlist->nobj];
+    clean_ycmax[objnb] = clean_ycmax[cleanobjlist->nobj];
+    if (prefs.clean_flag)
+      cleangeometries[objnb] = cleangeometries[cleanobjlist->nobj];
     }
-  else
-    free(cleanobjlist->obj);
 
   return;
   }
 
+
+/***************************** clean_min_ycmax *******************************/
+/*
+Scan only the cached vertical extents when the stack fills. Preserve the
+original sentinel and first-slot tie order.
+*/
+int	clean_min_ycmax(void)
+  {
+   int i, victim, ymin;
+
+  victim = 0;
+  ymin = 2000000000;	/* No image is expected to be that tall! */
+  for (i=0; i<cleanobjlist->nobj; i++)
+    if (clean_ycmax[i] < ymin)
+      {
+      victim = i;
+      ymin = clean_ycmax[i];
+      }
+
+  return victim;
+  }

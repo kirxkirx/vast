@@ -363,7 +363,7 @@ lib/catalogs/read_tycho2: read_tycho2.o read_tycho2_main.o
 lib/catalogs/create_tycho2_list_of_bright_stars_to_exclude_from_transient_search: read_tycho2.o create_tycho2_list_of_bright_stars_to_exclude_from_transient_search.o
 	$(CC) $(OPTFLAGS) -o lib/catalogs/create_tycho2_list_of_bright_stars_to_exclude_from_transient_search read_tycho2.o create_tycho2_list_of_bright_stars_to_exclude_from_transient_search.o $(GSL_LIB) -I$(GSL_INCLUDE) -lm
 
-lib/catalogs/check_catalogs_offline: $(SRC_PATH)catalogs/check_catalogs_offline.c
+lib/catalogs/check_catalogs_offline: $(SRC_PATH)catalogs/check_catalogs_offline.c $(SRC_PATH)catalogs/catalog_index.h $(SRC_PATH)vast_limits.h
 	$(CC) $(OPTFLAGS) -o lib/catalogs/check_catalogs_offline $(SRC_PATH)catalogs/check_catalogs_offline.c -lm
 lib/catalogs/local_star_catalog: $(SRC_PATH)catalogs/local_star_catalog.c
 	$(CC) $(OPTFLAGS) -o lib/catalogs/local_star_catalog $(SRC_PATH)catalogs/local_star_catalog.c -lm

@@ -2279,6 +2279,37 @@ fi
 echo "$FAILED_TEST_CODES" >> vast_test_incremental_list_of_failed_test_codes.txt
 
 
+# These offline checks use private fixtures so they can exercise cache misses,
+# changed inputs and catalog decisions without altering the observer's files.
+for SEARCH_TEST in util/examples/test_catalog_index.sh \
+                   util/examples/test_transient_prefilter.sh \
+                   util/artificial_star_test_for_transient_search/test_reference_cache.sh \
+                   util/examples/test_artificial_star_injection.py \
+                   util/examples/test_forced_photometry_window.py ;do
+ case "$SEARCH_TEST" in
+  *test_artificial_star_injection.py)
+   if ! python3 -c 'import sys, numpy, astropy.io.fits; sys.exit(sys.version_info < (3, 6))' >/dev/null 2>&1 ;then
+    echo "$SEARCH_TEST: SKIPPED (requires Python 3.6+, NumPy and Astropy)" >> vast_test_report.txt
+    continue
+   fi
+   ;;
+  *test_forced_photometry_window.py)
+   if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 6))' >/dev/null 2>&1 ;then
+    echo "$SEARCH_TEST: SKIPPED (requires Python 3.6+)" >> vast_test_report.txt
+    continue
+   fi
+   ;;
+ esac
+ if PYTHONDONTWRITEBYTECODE=1 "$SEARCH_TEST" ;then
+  echo "$SEARCH_TEST: PASSED" | tee -a vast_test_report.txt
+ else
+  echo "$SEARCH_TEST: FAILED" | tee -a vast_test_report.txt
+  FAILED_TEST_CODES="$FAILED_TEST_CODES SEARCH_REGRESSION_${SEARCH_TEST##*/}"
+ fi
+done
+echo "$FAILED_TEST_CODES" >> vast_test_incremental_list_of_failed_test_codes.txt
+
+
 #### Standalone test for database querry scripts
 ### Disable this test for GitHub Actions
 if [ "$GITHUB_ACTIONS" != "true" ];then

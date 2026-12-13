@@ -2458,3 +2458,13 @@ Checking:
 - util/planets.sh asks the kirx.net HORIZONS proxy with --connect-timeout but no --max-time:
   from hawkeye on 2026-12-07 the proxy accepted the connection and never answered, and the
   STEREO-A part of the Solar System info test hung for over 7 minutes until it was killed.
+
+## Crowded-field extraction and artificial-star recovery
+
+Both bundled SExtractor trees carry the CLEAN stack changes. When updating either release, preserve the order of comparisons and ties and move the cached geometry with the object in the last occupied slot. Ordered catalogs and segmentation images are useful checks because matching source counts alone can miss a different merge.
+
+The offline catalog matcher reads the authoritative VSX and ASAS-SN files. It builds optional adjacent indexes lazily. The catalog updater can prime them with `lib/catalogs/check_catalogs_offline --prepare-indexes`. A stale index is rebuilt when possible. The matcher scans the original catalog whenever it cannot build or use a valid index. The transient prefilter likewise runs the original shell cuts when a lightcurve cannot be read in the expected format.
+
+The artificial-star driver shares its two fixed reference extractions within one invocation. To repeat a simulation with fresh extractions, set `NMW_ARTSTAR_REFERENCE_CACHE=no`. To omit human-review graphics and UV Ceti annotations on injected frames, set `NMW_ARTSTAR_COMPACT_REPORT=yes`. The uninjected purity baseline always uses the full report.
+
+The small regressions can be run separately from the full system test. They are `util/examples/test_catalog_index.sh`, `util/examples/test_transient_prefilter.sh`, `util/examples/test_forced_photometry_window.py`, `util/examples/test_artificial_star_injection.py`, and `util/artificial_star_test_for_transient_search/test_reference_cache.sh`.

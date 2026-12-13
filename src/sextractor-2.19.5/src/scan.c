@@ -617,10 +617,10 @@ void	scanimage(picstruct *field, picstruct *dfield, picstruct **pffield,
 /*-- Remove objects close to the ymin limit if ymin is ready to increase */
     if (cfield->stripy==cfield->stripysclim)
       {
-      cleanobj = cleanobjlist->obj+cleanobjlist->nobj-1;
       ontotal = 0;
-      for (i=cleanobjlist->nobj; i--; cleanobj--)
+      for (i=cleanobjlist->nobj; i--;)
         {
+        cleanobj = &cleanobjlist->obj[i];
         if (cleanobj->ycmin <= cfield->ymin)
           {
 /*-------- Warn if there is a possibility for any aperture to be truncated */
@@ -647,7 +647,6 @@ void	scanimage(picstruct *field, picstruct *dfield, picstruct **pffield,
           ontotal = thecat.ntotal;
           endobject(field, dfield, wfield, cdwfield, i, cleanobjlist);
           subcleanobj(i);
-          cleanobj = cleanobjlist->obj+i;	/* realloc in subcleanobj() */
           }
         }
       }
@@ -754,7 +753,7 @@ void  sortit(picstruct *field, picstruct *dfield, picstruct *wfield,
    static objstruct	obj;
    objstruct		*cobj;
    pliststruct		*pixel;
-   int 			i,j,n;
+   int 			i;
 
   cfield = dfield? dfield: field;
 
@@ -818,19 +817,12 @@ void  sortit(picstruct *field, picstruct *dfield, picstruct *wfield,
         }
       }
 
-    if ((n=cleanobjlist->nobj) >= prefs.clean_stacksize)
+    if (cleanobjlist->nobj >= prefs.clean_stacksize)
       {
        objstruct	*cleanobj;
-       int		ymin, ymax, victim=0;
+       int		ymax, victim;
 
-      ymin = 2000000000;	/* No image is expected to be that tall ! */
-      cleanobj = cleanobjlist->obj;
-      for (j=0; j<n; j++, cleanobj++)
-        if (cleanobj->ycmax < ymin)
-          {
-          victim = j;
-          ymin = cleanobj->ycmax;
-          }
+      victim = clean_min_ycmax();
 
 /*---- Warn if there is a possibility for any aperture to be truncated */
       if (field->ymax < field->height)

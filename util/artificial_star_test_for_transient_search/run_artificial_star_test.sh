@@ -10,7 +10,11 @@ function print_usage_and_exit() {
 where ../NMW__NovaVul24_Stas_test/reference_images/ is the reference images directory,
 ../NMW__NovaVul24_Stas_test/second_epoch_images_wcs is the new images directory, and
 the optional N_ITERATIONS (default 1) is the number of insert-and-recover iterations per trial flux.
-The input should be similar to that of util/transients/transient_factory_test31.sh script."
+The input should be similar to that of util/transients/transient_factory_test31.sh script.
+Set NMW_ARTSTAR_COMPACT_REPORT=yes to omit plots and manual inspection controls from
+the injected-image reports. Full reports are the default and the clean-image baseline
+always uses a full report.
+Set NMW_ARTSTAR_REFERENCE_CACHE=no to extract the reference images on every pass."
  exit 1
 }
 
@@ -45,6 +49,25 @@ if [ -n "$2" ];then
  N_ITERATIONS="$2"
 fi
 echo "Number of insert-and-recover iterations per trial flux: N_ITERATIONS=$N_ITERATIONS"
+
+# Share reference extraction across the baseline and all injected runs. Use a
+# new private directory so the caller's shared cache cannot supply a catalog
+# for an injected image with a repeated basename.
+unset VAST_SEXTRACTOR_CACHE_DIR NMW_ARTSTAR_REFERENCE_CACHE_DIR
+if [ "$NMW_ARTSTAR_REFERENCE_CACHE" != "no" ]; then
+ ARTSTAR_CACHE_TMPDIR=$(cd "${TMPDIR:-/tmp}" 2>/dev/null && pwd -P)
+ if [ -n "$ARTSTAR_CACHE_TMPDIR" ]; then
+  ARTSTAR_CACHE_CREATED=$(mktemp -d "$ARTSTAR_CACHE_TMPDIR/vast-artstar-reference-cache.XXXXXXXX" 2>/dev/null)
+  if [ -n "$ARTSTAR_CACHE_CREATED" ]; then
+   export NMW_ARTSTAR_REFERENCE_CACHE_DIR="$ARTSTAR_CACHE_CREATED"
+   # Remove only the directory mktemp created for this invocation.
+   trap 'rm -rf "$ARTSTAR_CACHE_CREATED"' EXIT
+   trap 'exit 129' HUP
+   trap 'exit 130' INT
+   trap 'exit 143' TERM
+  fi
+ fi
+fi
 
 # Clean the working directory from any remains of previous runs
 util/clean_data.sh

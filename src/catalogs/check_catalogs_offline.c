@@ -1,3 +1,6 @@
+#ifndef _FILE_OFFSET_BITS
+#define _FILE_OFFSET_BITS 64
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +34,8 @@
 #ifndef MIN
 #define MIN( a, b ) ( ( ( a ) < ( b ) ) ? ( a ) : ( b ) )
 #endif
+
+#include "catalog_index.h"
 
 // Set by any of the three catalog searches that could not read its catalog file.
 //
@@ -480,7 +485,7 @@ int search_vsx( double target_RA_deg, double target_Dec_deg, double search_radiu
  memset( compat_best_descr, '\0', 128 );
 
  // download_vsx();
- vsx_dat= fopen( "lib/catalogs/vsx.dat", "r" );
+ vsx_dat= open_catalog_rows( VSX_FILE, target_RA_deg, target_Dec_deg, search_radius_deg, 0 );
  if ( NULL == vsx_dat ) {
   fprintf( stderr, "ERROR: Cannot open vsx.dat\n" );
   a_catalog_was_unusable= 1;
@@ -721,7 +726,7 @@ int search_asassnv( double target_RA_deg, double target_Dec_deg, double search_r
  int number_of_commas_in_this_line= 0;
  int comma_index;
 
- asassnv_csv= fopen( "lib/catalogs/asassnv.csv", "r" );
+ asassnv_csv= open_catalog_rows( ASASSNV_FILE, target_RA_deg, target_Dec_deg, search_radius_deg, 0 );
  if ( NULL == asassnv_csv ) {
   // The ASAS-SN Variables catalog is an optional download: lib/update_offline_catalogs.sh
   // declares it optional ("the search can proceed without it") and will legitimately leave
@@ -866,7 +871,9 @@ int search_asassnv( double target_RA_deg, double target_Dec_deg, double search_r
    ////// Do the nasty conversions only if this is our star //////
 
    // fix the FULL string for strtok() as it cannot handle empty cells ",,"
-   for ( i= 0, j= 0; i < 4096 - 1; i++, j++ ) {
+   // Stop at the end of this row. Bytes beyond the terminator may
+   // belong to a different record or may never have been initialized.
+   for ( i= 0, j= 0; i < 4096 - 1 && string[i] != '\0'; i++, j++ ) {
     if ( j == 4096 - 1 ) {
      string_noemptycells[j]= '\0';
      break;
@@ -1013,6 +1020,18 @@ int main( int argc, char **argv ) {
  char *endptr_argv4;
 
  measured_mag= MEASURED_MAG_NOT_PROVIDED;
+
+ // Optional cache warmup for the catalog updater. Never invoke the updater
+ // recursively, and let each available catalog work independently.
+ if ( argc == 2 && !strcmp( argv[1], "--prepare-indexes" ) ) {
+  FILE *catalog= open_catalog_rows( VSX_FILE, 0, 0, 0, 1 );
+  if ( catalog )
+   fclose( catalog );
+  catalog= open_catalog_rows( ASASSNV_FILE, 0, 0, 0, 1 );
+  if ( catalog )
+   fclose( catalog );
+  return 0;
+ }
 
  if ( argc < 3 ) {
   fprintf( stderr, "Usage: %s 12.345 67.890\nor\n%s 12.345 67.890 H  # for HTML output\nor\n%s 12.345 67.890 H 12.3  # HTML output + comparison of the measured transient mag 12.3 with the catalog record", argv[0], argv[0], argv[0] );

@@ -16,7 +16,9 @@ function remove_all_report_transient_output_files() {
 }
 
 # MAKE_PNG_PLOTS should always be "yes" for producing finder chart images
-if [ -z "$MAKE_PNG_PLOTS" ];then
+if [ "$NMW_ARTSTAR_INJECTED_COMPACT_REPORT" = "yes" ];then
+ export MAKE_PNG_PLOTS=no
+elif [ -z "$MAKE_PNG_PLOTS" ];then
  MAKE_PNG_PLOTS="yes"
  export MAKE_PNG_PLOTS
 fi
@@ -379,6 +381,22 @@ while read LIGHTCURVE_FILE_OUTDAT B C D E REFERENCE_IMAGE G H ;do
 <script>printCandidateNameWithAbsLink('$TRANSIENT_NAME');</script>" >> transient_report/index.tmp
  else
   echo "<h3>$TRANSIENT_NAME</h3>" >> transient_report/index.tmp
+ fi
+ if [ "$NMW_ARTSTAR_INJECTED_COMPACT_REPORT" = "yes" ];then
+  # Keep the original candidate identity, discovery table, mean coordinates
+  # and catalog classification. The factory uses these for its exclusion
+  # lists and the simulation consumes the discovery table directly.
+  if ! {
+   cat transient_report/index.tmp2__report_transient_output__"$LIGHTCURVE_FILE_OUTDAT" &&
+   # The factory looks up catalog classifications within 10 lines of the
+   # mean position. Keep the next candidate outside that window.
+   printf '<HR>\n\n\n\n\n\n\n\n\n\n\n'
+  } >> transient_report/index.tmp ||
+     ! cat transient_report/index.tmp >> transient_report/index.html;then
+   echo "ERROR in $0: Could not append the compact report for $TRANSIENT_NAME" >&2
+   exit 1
+  fi
+  continue
  fi
  #####
  if [ -n "$MAKE_PNG_PLOTS" ];then

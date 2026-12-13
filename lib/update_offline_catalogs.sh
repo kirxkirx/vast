@@ -1237,6 +1237,13 @@ Will run the unpack command: $UNPACK_COMMAND" >&2
 
 done
 
+# Prime the local lookup indexes here, before candidate searches fan out.
+# This checks the installed files independently, including pre-existing
+# catalogs. Read-only installations and older binaries can still scan them.
+if [ -x lib/catalogs/check_catalogs_offline ];then
+ lib/catalogs/check_catalogs_offline --prepare-indexes >/dev/null 2>&1 || :
+fi
+
 ### Check if the  Bright  Star  Catalogue  (BSC) has been downloaded
 # Both mirrors carry an identical copy of the catalog (the CDS original, V/50, is not used).
 # The download used to come from LOCAL_SERVER alone and without --fail, so outside Russia it

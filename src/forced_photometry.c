@@ -38,6 +38,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <limits.h>
+#include <sys/stat.h>
 
 #include "fitsio.h"
 
@@ -235,6 +237,7 @@ static int read_calib_param( const char *calib_path,
 // the given aperture (n_annulus_alloc >= 4 * annulus_outer^2 + 100).
 // ------------------------------------------------------------------
 static void photometry_at_position( const double *pix, long naxis1, long naxis2,
+                                    long pixel_x0, long pixel_y0, long pixel_stride,
                                     double satur_level,
                                     double *bad_X1, double *bad_Y1,
                                     double *bad_X2, double *bad_Y2,
@@ -290,7 +293,8 @@ static void photometry_at_position( const double *pix, long naxis1, long naxis2,
  // Edge check: the position must be edge_margin pixels away from the
  // frame edges (at least the annulus must fit within the image)
  // ------------------------------------------------------------------
- if ( center_x - edge_margin < 1.0 || center_x + edge_margin > (double)naxis1 ||
+ if ( isnan( center_x ) || isnan( center_y ) ||
+      center_x - edge_margin < 1.0 || center_x + edge_margin > (double)naxis1 ||
       center_y - edge_margin < 1.0 || center_y + edge_margin > (double)naxis2 ) {
   // The per-position skip conditions in this function (edge, bad region,
   // NaN, saturation, too few annulus pixels) are expected data conditions,
@@ -332,7 +336,7 @@ static void photometry_at_position( const double *pix, long naxis1, long naxis2,
    if ( weight <= 0.0 ) {
     continue;
    }
-   pix_idx= ( (long)iy - 1 ) * naxis1 + ( (long)ix - 1 );
+   pix_idx= ( (long)iy - pixel_y0 ) * pixel_stride + ( (long)ix - pixel_x0 );
    pix_val= pix[pix_idx];
    if ( isnan( pix_val ) || isinf( pix_val ) ) {
     fprintf( stderr, "NOTE: NaN/Inf pixel at (%d, %d) within aperture - skipping the measurement\n", ix, iy );
@@ -370,7 +374,7 @@ static void photometry_at_position( const double *pix, long naxis1, long naxis2,
    if ( dist2 < annulus_inner * annulus_inner || dist2 >= annulus_outer * annulus_outer ) {
     continue;
    }
-   pix_idx= ( (long)iy - 1 ) * naxis1 + ( (long)ix - 1 );
+   pix_idx= ( (long)iy - pixel_y0 ) * pixel_stride + ( (long)ix - pixel_x0 );
    pix_val= pix[pix_idx];
    // Skip NaN/Inf in annulus silently
    if ( isnan( pix_val ) || isinf( pix_val ) ) {
@@ -536,7 +540,7 @@ static void photometry_at_position( const double *pix, long naxis1, long naxis2,
    if ( weight <= 0.0 ) {
     continue;
    }
-   pix_idx= ( (long)iy - 1 ) * naxis1 + ( (long)ix - 1 );
+   pix_idx= ( (long)iy - pixel_y0 ) * pixel_stride + ( (long)ix - pixel_x0 );
    sum_aperture+= pix[pix_idx] * weight;
    n_eff+= weight;
   }
@@ -943,6 +947,46 @@ static const char *frame_level_status( const char *measured_status, int wcs_unre
  return NULL;
 }
 
+// A single aperture needs only its pixels and sky annulus. On a large survey
+// exposure reading the whole frame for every candidate can dominate a report.
+// Keep the full reader for position lists, special FITS drivers and incomplete
+// images so their conversions and I/O errors are handled as before.
+static int get_single_position_rectangle( fitsfile *fptr, const char *filename,
+                                          const long *naxes, double center_x, double center_y,
+                                          double annulus_outer, long *first, long *last ) {
+ struct stat file_info;
+ LONGLONG data_end;
+ int fits_status= 0;
+ int bitpix, equivalent_type;
+ char driver[FLEN_FILENAME];
+ double edge_margin= MAX( annulus_outer, forced_photometry_edge_margin_pix );
+
+ if ( isnan( center_x ) || isinf( center_x ) || isnan( center_y ) || isinf( center_y ) ||
+      center_x - edge_margin < 1.0 || center_x + edge_margin > (double)naxes[0] ||
+      center_y - edge_margin < 1.0 || center_y + edge_margin > (double)naxes[1] ||
+      strpbrk( filename, "[]()" ) != NULL || stat( filename, &file_info ) != 0 ||
+      !S_ISREG( file_info.st_mode ) || fits_is_compressed_image( fptr, &fits_status ) ) {
+  return 0;
+ }
+
+ fits_url_type( fptr, driver, &fits_status );
+ fits_get_img_type( fptr, &bitpix, &fits_status );
+ fits_get_img_equivtype( fptr, &equivalent_type, &fits_status );
+ fits_get_hduaddrll( fptr, NULL, NULL, &data_end, &fits_status );
+ if ( fits_status != 0 || strcmp( driver, "file://" ) != 0 || bitpix != SHORT_IMG ||
+      ( equivalent_type != SHORT_IMG && equivalent_type != USHORT_IMG ) ||
+      data_end <= 0 || data_end > file_info.st_size ) {
+  return 0;
+ }
+
+ // The outer annulus includes the smaller aperture pixel search bounds.
+ first[0]= MAX( 1L, (long)floor( center_x - annulus_outer - 1.0 ) );
+ first[1]= MAX( 1L, (long)floor( center_y - annulus_outer - 1.0 ) );
+ last[0]= MIN( naxes[0], (long)ceil( center_x + annulus_outer + 1.0 ) );
+ last[1]= MIN( naxes[1], (long)ceil( center_y + annulus_outer + 1.0 ) );
+ return 1;
+}
+
 // ------------------------------------------------------------------
 // main
 // ------------------------------------------------------------------
@@ -962,6 +1006,11 @@ int main( int argc, char **argv ) {
  int naxis;
  long naxes[2];
  long totpix;
+ long first[2]= { 1, 1 };
+ long last[2];
+ long increment[2]= { 1, 1 };
+ long pixel_stride, pixel_rows;
+ int use_rectangle;
  double *pix;
  double nullval;
  int anynul;
@@ -1051,7 +1100,7 @@ int main( int argc, char **argv ) {
   aperture_diameter= atof( argv[4] );
  }
 
- if ( aperture_diameter <= 0.0 ) {
+ if ( !( aperture_diameter > 0.0 ) || isinf( aperture_diameter ) ) {
   fprintf( stderr, "ERROR: aperture_diameter must be positive\n" );
   return 1;
  }
@@ -1061,7 +1110,7 @@ int main( int argc, char **argv ) {
  edge_margin_env= getenv( "FORCED_PHOTOMETRY_EDGE_MARGIN_PIX" );
  if ( edge_margin_env != NULL && edge_margin_env[0] != '\0' ) {
   forced_photometry_edge_margin_pix= atof( edge_margin_env );
-  if ( forced_photometry_edge_margin_pix < 0.0 ) {
+  if ( !( forced_photometry_edge_margin_pix >= 0.0 ) ) {
    forced_photometry_edge_margin_pix= 0.0;
   }
   fprintf( stderr, "Edge margin: %.1f pix (FORCED_PHOTOMETRY_EDGE_MARGIN_PIX)\n", forced_photometry_edge_margin_pix );
@@ -1069,6 +1118,13 @@ int main( int argc, char **argv ) {
 
  aperture_radius= aperture_diameter / 2.0;
  annulus_outer= 10.0 * aperture_radius;
+ // The pixel counters use int and each annulus array uses size_t bytes.
+ // Validate both limits before conversion, including on 32-bit systems.
+ if ( 4.0 * annulus_outer * annulus_outer > (double)( INT_MAX - 100 ) ||
+      4.0 * annulus_outer * annulus_outer + 100.0 > (double)( (size_t)-1 / sizeof( double ) ) ) {
+  fprintf( stderr, "ERROR: aperture is too large for the annulus buffers\n" );
+  return 1;
+ }
 
  if ( list_mode == 0 ) {
   fprintf( stderr, "Forced photometry: image=%s center=(%.2f, %.2f) aperture=%.1f\n",
@@ -1079,7 +1135,7 @@ int main( int argc, char **argv ) {
  }
 
  // ------------------------------------------------------------------
- // Open FITS image and read all pixels
+ // Open FITS image and read the photometry pixels
  // ------------------------------------------------------------------
  fits_status= 0;
  fits_open_image( &fptr, fitsfilename, READONLY, &fits_status );
@@ -1103,9 +1159,29 @@ int main( int argc, char **argv ) {
   return 1;
  }
  fprintf( stderr, "Image size: %ld x %ld\n", naxes[0], naxes[1] );
+ if ( naxes[0] <= 0 || naxes[1] <= 0 || naxes[0] >= INT_MAX || naxes[1] >= INT_MAX ) {
+  fprintf( stderr, "ERROR: unsupported image dimensions\n" );
+  fits_close_file( fptr, &fits_status );
+  return 1;
+ }
 
- totpix= naxes[0] * naxes[1];
- pix= (double *)malloc( totpix * sizeof( double ) );
+ use_rectangle= list_mode == 0 && get_single_position_rectangle( fptr, fitsfilename, naxes,
+                                                                  center_x, center_y, annulus_outer,
+                                                                  first, last );
+ if ( !use_rectangle ) {
+  last[0]= naxes[0];
+  last[1]= naxes[1];
+ }
+ pixel_stride= last[0] - first[0] + 1;
+ pixel_rows= last[1] - first[1] + 1;
+ if ( pixel_stride > LONG_MAX / pixel_rows ||
+      (size_t)pixel_stride > (size_t)-1 / sizeof( double ) / (size_t)pixel_rows ) {
+  fprintf( stderr, "ERROR: image is too large for the pixel buffer\n" );
+  fits_close_file( fptr, &fits_status );
+  return 1;
+ }
+ totpix= pixel_stride * pixel_rows;
+ pix= (double *)malloc( (size_t)totpix * sizeof( double ) );
  if ( pix == NULL ) {
   fprintf( stderr, "ERROR: cannot allocate memory for %ld pixels\n", totpix );
   fits_close_file( fptr, &fits_status );
@@ -1114,7 +1190,11 @@ int main( int argc, char **argv ) {
 
  nullval= 0.0;
  anynul= 0;
- fits_read_img( fptr, TDOUBLE, 1, totpix, &nullval, pix, &anynul, &fits_status );
+ if ( use_rectangle ) {
+  fits_read_subset( fptr, TDOUBLE, first, last, increment, &nullval, pix, &anynul, &fits_status );
+ } else {
+  fits_read_img( fptr, TDOUBLE, 1, totpix, &nullval, pix, &anynul, &fits_status );
+ }
  if ( fits_status != 0 ) {
   fprintf( stderr, "ERROR: cannot read image pixels\n" );
   fits_report_error( stderr, fits_status );
@@ -1262,6 +1342,7 @@ int main( int argc, char **argv ) {
  // ------------------------------------------------------------------
  if ( list_mode == 0 ) {
   photometry_at_position( pix, naxes[0], naxes[1],
+                          first[0], first[1], pixel_stride,
                           satur_level,
                           bad_X1, bad_Y1, bad_X2, bad_Y2, n_bad_regions,
                           calib_p2, calib_p1, calib_p0,
@@ -1311,6 +1392,7 @@ int main( int argc, char **argv ) {
     snprintf( label, sizeof( label ), "%d", line_idx );
    }
    photometry_at_position( pix, naxes[0], naxes[1],
+                           first[0], first[1], pixel_stride,
                            satur_level,
                            bad_X1, bad_Y1, bad_X2, bad_Y2, n_bad_regions,
                            calib_p2, calib_p1, calib_p0,
