@@ -73,9 +73,13 @@ CHECKIMAGE_NAME check.fits      # Filename for the check-image
  
 #--------------------- Memory (change with caution!) -------------------------
  
-MEMORY_OBJSTACK 50000           # number of objects in stack
+# A smaller CLEAN stack speeds up crowded fields and lets SExtractor
+# measure sources sooner, while their pixels are still in the buffer.
+MEMORY_OBJSTACK 3000            # number of objects in stack
 MEMORY_PIXSTACK 3000000         # number of pixels in stack
-MEMORY_BUFSIZE  1024            # number of lines in buffer
+# Keep more rows for bright-star photometry to reduce incomplete
+# measurements (FLAGS bit 16). GLOBAL background adds no extra rows.
+MEMORY_BUFSIZE  5120            # number of lines in buffer
  
 #----------------------------- Miscellaneous ---------------------------------
  

@@ -73,13 +73,15 @@ CHECKIMAGE_NAME check.fits      # Filename for the check-image
  
 #--------------------- Memory (change with caution!) -------------------------
  
-MEMORY_OBJSTACK 50000           # number of objects in stack
+# A smaller CLEAN stack speeds up crowded fields and lets SExtractor
+# measure sources sooner, while their pixels are still in the buffer.
+MEMORY_OBJSTACK 3000            # number of objects in stack
 MEMORY_PIXSTACK 3000000         # number of pixels in stack
-# MEMORY_BUFSIZE has to be increased as some OK stars get marked with flag
-# 16 	at least one photometric aperture is incomplete or corrupted (hitting buffer or memory limits)
-# Test case: V6463 Sgr in the dataset NMW_Sgr7_NovaSgr21N1_test
-#MEMORY_BUFSIZE  1024            # number of lines in buffer
-MEMORY_BUFSIZE  2048            # number of lines in buffer
+# With LOCAL background, 5120 lines plus the margin cover all 6388 TTU
+# rows. This prevents FLAGS bit 16 when a centroid or aperture needs
+# a row that would otherwise have left the buffer.
+# Regression case with 1024 lines: V6463 Sgr in NMW_Sgr7_NovaSgr21N1_test.
+MEMORY_BUFSIZE  5120            # number of lines in buffer
  
 #----------------------------- Miscellaneous ---------------------------------
  
