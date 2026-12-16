@@ -9,6 +9,9 @@ int robustlinefit(double *datax, double *datay, int n, double *poly_coeff);
 
 int robustzeropointfit(double *datax, double *datay, double *dataerr, int n, double *poly_coeff);
 
+// 1 if the first n values are all finite (neither NaN nor infinite), 0 otherwise
+int fit_coefficients_are_finite(const double *values, int n);
+
 // The macro below will tell the pre-processor that this header file is already included
 #define VAST_WPOLYFIT_INCLUDE_FILE
 

@@ -153,6 +153,15 @@ int fit_photocurve( double *datax, double *datay, double *dataerr, int n, double
  gsl_matrix *J;
 #endif
 
+ // The Levenberg-Marquardt solver needs at least as many points as there are
+ // parameters: gsl_multifit_fdfsolver_alloc() refuses n < p, which aborted
+ // the program or, with the GSL error handler switched off (as it is after
+ // wpolyfit() in vast.c), crashed it in gsl_multifit_fdfsolver_set().
+ if ( n < MIN_NUMBER_OF_POINTS_FOR_PHOTOCURVE_FIT ) {
+  fprintf( stderr, "ERROR in fit_photocurve(): %d points are too few to fit the %d parameters of the photocurve\n", n, MIN_NUMBER_OF_POINTS_FOR_PHOTOCURVE_FIT );
+  return 1;
+ }
+
  Data.n= n;
  Data.x= datax;
  Data.y= datay;

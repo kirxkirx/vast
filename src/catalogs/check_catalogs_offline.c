@@ -35,6 +35,35 @@
 #define MIN( a, b ) ( ( ( a ) < ( b ) ) ? ( a ) : ( b ) )
 #endif
 
+// The fields of a vsx.dat record are at fixed columns, but the first field,
+// the VSX object identifier OID, is declared I7 (bytes 1-7, right-justified)
+// and the identifiers have passed 10000000. An 8-digit OID fills bytes 1-8
+// and pushes every following field one byte to the right: the CDS copy of
+// Dec 2026 has 9743792 records of 205 characters and 556968 records of 206
+// characters, and the latter are exactly the ones with an 8-digit OID. Read
+// at the standard columns, such a record lost the last digit of RA and Dec,
+// got an empty variability type and a name with a leading blank.
+// Return the number of bytes by which the fields of this record sit to the
+// right of the standard layout (counting bytes from 1: Name 9-38, RAdeg
+// 42-50, DEdeg 52-60, Type from 62, the magnitude section from 92): that is
+// how far the digits of the OID reach past byte 7. A record whose OID is not
+// followed by a blank gets no shift. Used by both search_vsx() and the index
+// in catalog_index.h, which must agree on the coordinates of a record.
+static int vsx_record_column_shift( const char *record ) {
+ int i;
+ // Skip the blanks that right-justify a short OID, then the OID digits
+ for ( i= 0; record[i] == ' '; i++ ) {
+  ;
+ }
+ for ( ; record[i] >= '0' && record[i] <= '9'; i++ ) {
+  ;
+ }
+ if ( i > 7 && i <= 9 && record[i] == ' ' ) {
+  return i - 7;
+ }
+ return 0;
+}
+
 #include "catalog_index.h"
 
 // Set by any of the three catalog searches that could not read its catalog file.
@@ -94,7 +123,8 @@ int parse_mag_token( const char *token, double *value ) {
 // section of a vsx.dat record.
 // The input is the tail of a vsx.dat line starting at file byte 92 (as stored
 // in descr by search_vsx), so offset 0 of the input corresponds to byte 92 of
-// the catalog record. Empirically verified layout of the current CDS B/vsx
+// the catalog record (byte 93 of a record with an 8-digit OID, see
+// vsx_record_column_shift()). Empirically verified layout of the current CDS B/vsx
 // vsx.dat file (the byte positions in the CDS ReadMe are off by a few columns,
 // so the fields are located here by tokens + position windows rather than by
 // exact column numbers):
@@ -441,6 +471,7 @@ int search_vsx( double target_RA_deg, double target_Dec_deg, double search_radiu
  char descr[128];
  char string[256];
  int i, j;
+ int column_shift;
 
  double distance_deg;
 
@@ -493,7 +524,10 @@ int search_vsx( double target_RA_deg, double target_Dec_deg, double search_radiu
  }
  while ( NULL != fgets( string, 256, vsx_dat ) ) {
 
-  for ( j= 0, i= 51; i < 60; i++, j++ )
+  // Records with an 8-digit OID have all fields one byte to the right
+  column_shift= vsx_record_column_shift( string );
+
+  for ( j= 0, i= 51 + column_shift; i < 60 + column_shift; i++, j++ )
    Dec_char[j]= string[i];
   Dec_char[j]= '\0';
 
@@ -501,14 +535,14 @@ int search_vsx( double target_RA_deg, double target_Dec_deg, double search_radiu
   if ( fabs( target_Dec_deg - Dec_deg ) > search_radius_deg )
    continue;
 
-  for ( j= 0, i= 8; i < 38; i++, j++ )
+  for ( j= 0, i= 8 + column_shift; i < 38 + column_shift; i++, j++ )
    name[j]= string[i];
   name[j]= '\0';
 
-  for ( j= 0, i= 41; i < 50; i++, j++ )
+  for ( j= 0, i= 41 + column_shift; i < 50 + column_shift; i++, j++ )
    RA_char[j]= string[i];
   RA_char[j]= '\0';
-  for ( j= 0, i= 61; i < 70; i++, j++ )
+  for ( j= 0, i= 61 + column_shift; i < 70 + column_shift; i++, j++ )
    type[j]= string[i];
   for ( j= 0; j < 32; j++ )
    if ( type[j] == ' ' ) {
@@ -518,7 +552,10 @@ int search_vsx( double target_RA_deg, double target_Dec_deg, double search_radiu
   //  for ( j= 0; j < 92 - 61; j++ )
   //   if ( type[j] == ' ' )
   //    type[j]= '\0';
-  for ( j= 0, i= 91; i < (int)strlen( string ); i++, j++ )
+  // descr always starts with the magnitude section, whatever the OID width,
+  // so the position windows of get_expected_brightest_mag_from_vsx_descr()
+  // and the printed record columns stay the same for all records
+  for ( j= 0, i= 91 + column_shift; i < (int)strlen( string ) && j < 128 - 1; i++, j++ )
    descr[j]= string[i];
   descr[j]= '\0';
 

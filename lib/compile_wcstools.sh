@@ -24,6 +24,8 @@ TARGET_DIR=$VAST_DIR/lib
 # edit the CC line in GNUmakefile
 # add makefile that will run gmake
 # REPEAT THE SAME for wcstools-?.?.?/libwcs
+# and carry over the source fixes marked 'VaST:' (grep -rn 'VaST:' src/wcstools-*)
+# unless the new release has them: libwcs/wcsinit.c PVi_j loop bound
 
 LIBRARY_SOURCE=$VAST_DIR/src/wcstools-3.9.7
 

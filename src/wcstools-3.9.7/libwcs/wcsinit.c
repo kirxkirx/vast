@@ -787,7 +787,10 @@ char *wchar;		/* Suffix character for one of multiple WCS */
 	    if (n > 0 && wcs->distcode != DISTORT_SIRTF) {
 		n = 0;
 
-		for (k = MAXPV; k >= 0; k--) {
+		/* VaST: start at MAXPV-1, not MAXPV. k = MAXPV read projppv[2*MAXPV]
+		   and wrote prj.ppv[2*MAXPV], one element past both arrays (the
+		   write landed on prj.inv_x). Keep this when upgrading WCSTools. */
+		for (k = MAXPV-1; k >= 0; k--) {
 		    /* lat comes first for compatibility reasons */
 		    wcs->prj.ppv[k] = wcs->projppv[k+wcs->wcsl.lat*MAXPV];
 		    wcs->prj.ppv[k+MAXPV] = wcs->projppv[k+wcs->wcsl.lng*MAXPV];

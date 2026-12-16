@@ -24,6 +24,9 @@ static inline int parse_sextractor_catalog_string( char *input_sextractor_catalo
 
  char external_flag_string[MAX_STRING_LENGTH_IN_SEXTARCTOR_CAT];
  double double_external_flag;
+ double tail_value;
+ int number_of_tail_tokens;
+ int first_tail_token_is_digits_only;
  int ii, jj; // for SExtractor catalog parsing
 
  float float_parameters_internalcopy[NUMBER_OF_FLOAT_PARAMETERS];
@@ -154,44 +157,63 @@ static inline int parse_sextractor_catalog_string( char *input_sextractor_catalo
  }
 
  // Now this is some crazy stuff:
- // The last columns of the SExtractor catalog file might be:
- // ... flags
- // ... flags external_flags
- // ... flags external_flags psf_fitting_chi2
- // ... flags psf_fitting_chi2
- // Below we try to handle each of the four possibilities
- //
- // if these are not just flags
- // (but make sure we perform the tese only on a line with a good measurement)
+ // The columns after MAG_AUTO depend on the parameter file and on the PSF
+ // model. Measured with both bundled SExtractor versions (2.19.5, 2.25.2):
+ //   (none)                                      default.param
+ //   IMAFLAGS_ISO                                default_flag.param
+ //   CHI2_PSF                                    psfex_sextractor_2nd_pass.param, PSF model without context
+ //   IMAFLAGS_ISO CHI2_PSF                       psfex_sextractor_2nd_pass_flag.param, PSF model without context
+ //   CHI2_PSF XWIN_IMAGE YWIN_IMAGE              psfex_sextractor_2nd_pass.param, SExtractor 2.25.2
+ //   IMAFLAGS_ISO CHI2_PSF XWIN_IMAGE YWIN_IMAGE psfex_sextractor_2nd_pass_flag.param, SExtractor 2.25.2
+ // SExtractor 2.25.2 appends the context parameters of a variable PSF model
+ // (PSFVAR_KEYS XWIN_IMAGE,YWIN_IMAGE in default.psfex) that the parameter
+ // file does not request; 2.19.5 does not, and a PSF model made with
+ // PSFVAR_DEGREES 0 has no context. So the number of tokens tells the layout:
+ // 3 - CHI2_PSF and two context columns; 2, 4 or more - the flag first and
+ // CHI2_PSF second. (Before 2026-12 three tokens were read as the flag and CHI2_PSF,
+ // so CHI2_PSF became the flag and XWIN_IMAGE the chi2.) Only one token is
+ // ambiguous: IMAFLAGS_ISO is printed as "%9u", CHI2_PSF as "%9.4g", which
+ // has no decimal point for whole numbers (often "0") and for 1000-9999.
+ // A token of digits only is taken as the flag, anything else as CHI2_PSF.
+ // The tail is read only for a line with a good measurement.
+ ( *psf_chi2 )= 1.0;        // no PSF fitting results
+ double_external_flag= 0.0; // no external flag image used
  if ( strlen( external_flag_string ) > 0 && ( *flux_adu ) > 0.0 && ( *mag ) != 99.0000 ) {
-  // if these are not "Mag-Auto external_flags psf_fitting_chi2"
-  if ( 2 != sscanf( external_flag_string, "%lf %lf", &double_external_flag, psf_chi2 ) ) {
-   // Decide between "Mag-Auto external_flags" and "flags psf_fitting_chi2"
-   for ( ii= 0, jj= 0; ii < (int)strlen( external_flag_string ); ii++ ) {
-    if ( external_flag_string[ii] == '.' || external_flag_string[ii] == 'e' ) {
-     jj= 1;
-     break;
-    } // assume that a decimal point indicates psf_chi2 rather than external_flag that is expe
+  // Count the tokens and check whether the first one is digits only
+  number_of_tail_tokens= 0;
+  first_tail_token_is_digits_only= 1;
+  for ( ii= 0, jj= 0; external_flag_string[ii] != '\0'; ii++ ) {
+   if ( external_flag_string[ii] == ' ' || external_flag_string[ii] == '\t' || external_flag_string[ii] == '\r' || external_flag_string[ii] == '\n' ) {
+    jj= 0;
+    continue;
    }
    if ( jj == 0 ) {
-    // "Mag-Auto external_flags" case
-    ( *psf_chi2 )= 1.0; // no PSF fitting results
-    if ( 1 != sscanf( external_flag_string, "%lf", &double_external_flag ) ) {
-     double_external_flag= 0.0; // no external flag image used
-    }
-   } else {
-    // "Mag-Auto psf_fitting_chi2" case
+    number_of_tail_tokens++;
+    jj= 1;
+   }
+   if ( number_of_tail_tokens == 1 && ( external_flag_string[ii] < '0' || external_flag_string[ii] > '9' ) ) {
+    first_tail_token_is_digits_only= 0;
+   }
+  }
+  if ( number_of_tail_tokens == 3 || ( number_of_tail_tokens == 1 && first_tail_token_is_digits_only == 0 ) ) {
+   // "CHI2_PSF XWIN_IMAGE YWIN_IMAGE" or "CHI2_PSF" - no external flag image used
+   if ( 1 != sscanf( external_flag_string, "%lf", &tail_value ) ) {
+    tail_value= 1.0; // no PSF fitting results
+   }
+   ( *psf_chi2 )= tail_value;
+  } else if ( number_of_tail_tokens > 0 ) {
+   // "IMAFLAGS_ISO", "IMAFLAGS_ISO CHI2_PSF" or "IMAFLAGS_ISO CHI2_PSF XWIN_IMAGE YWIN_IMAGE"
+   if ( 1 != sscanf( external_flag_string, "%lf", &double_external_flag ) ) {
     double_external_flag= 0.0; // no external flag image used
-    if ( 1 != sscanf( external_flag_string, "%lf", psf_chi2 ) ) {
-     ( *psf_chi2 )= 1.0; // no PSF fitting results
+   }
+   if ( number_of_tail_tokens > 1 ) {
+    if ( 1 == sscanf( external_flag_string, "%*f %lf", &tail_value ) ) {
+     ( *psf_chi2 )= tail_value;
     }
    }
-  } // if( 2!=sscanf(external_flag_string,"%lf %lf",&double_external_flag,&psf_chi2) ){
-  ( *external_flag )= (int)double_external_flag;
- } else {
-  ( *psf_chi2 )= 1.0;    // no PSF fitting results
-  ( *external_flag )= 0; // no external flag image used
+  }
  }
+ ( *external_flag )= (int)double_external_flag;
  // End of crazy stuff!
 
  return 0;

@@ -4,6 +4,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <ctype.h>     // for tolower()
 #include <libgen.h>    // for basename()
 #include <sys/stat.h>  // for stat(), also requires #include <sys/types.h> and #include <unistd.h>
 #include <sys/types.h> // for stat()
@@ -23,6 +24,19 @@
 #include "fitsfile_read_check.h"
 
 #define COUNT_N_PIXELS_AROUND_BAD_ONE 2
+
+// SExtractor replaces the GAIN of its configuration file and command line
+// with the value of the image header keyword named by GAIN_KEY (GAIN by
+// default) whenever the header has that keyword (see field.c of both bundled
+// SExtractor versions). So an image with "EGAIN = 0.38 / e-/ADU" and
+// "GAIN = 30 / Sensor gain" was measured with gain 30, although guess_gain()
+// chose 0.38, and the GAIN of a default.sex that guess_gain() reported as
+// used was overridden the same way. Whenever guess_gain() decides on the
+// gain, it therefore also points GAIN_KEY at a keyword that no header has:
+// FITS keywords are upper case and SExtractor compares them case-sensitively.
+// SExtractor keeps GAIN_KEY in a char[8], so the name must not be longer
+// than 7 characters.
+#define SEXTRACTOR_IGNORE_HEADER_GAIN "-GAIN_KEY nogain "
 
 // defined in autodetect_aperture.c
 // therefore any program that uses guess_saturation_limit() should be linked against autodetect_aperture.o
@@ -100,9 +114,18 @@ int check_gain_in_default_sex( double *out_gain_from_default_sex ) {
  return 1;
 }
 
+// Some cameras write the position of their gain switch (a setting, not
+// e-/ADU) into the GAIN keyword, like "GAIN = 2 / Gain switch position".
+// Such a value must not be used as the gain.
+// The words are matched anywhere in the comment and in any letter case.
+// (Until 2026-12 this test could never succeed: memmem() was given the size
+// of the pointer as the length of the comment and the terminating '\0' as
+// part of the words.)
 // 0 - no
 // 1 - yes
 int check_if_gain_keyword_comment_looks_suspicious( char *gain_keyword_comment ) {
+ char lowercase_comment[FLEN_COMMENT];
+ int i;
  if ( NULL == gain_keyword_comment ) {
   return 0;
  }
@@ -112,8 +135,12 @@ int check_if_gain_keyword_comment_looks_suspicious( char *gain_keyword_comment )
  if ( strlen( gain_keyword_comment ) > FLEN_COMMENT ) {
   return 0;
  }
- if ( NULL != memmem( gain_keyword_comment, sizeof( gain_keyword_comment ), "switch", 7 ) ) {
-  if ( NULL != memmem( gain_keyword_comment, sizeof( gain_keyword_comment ), "position", 9 ) ) {
+ for ( i= 0; i < FLEN_COMMENT - 1 && gain_keyword_comment[i] != '\0'; i++ ) {
+  lowercase_comment[i]= (char)tolower( (unsigned char)gain_keyword_comment[i] );
+ }
+ lowercase_comment[i]= '\0';
+ if ( NULL != strstr( lowercase_comment, "switch" ) ) {
+  if ( NULL != strstr( lowercase_comment, "position" ) ) {
    return 1;
   }
  }
@@ -162,6 +189,9 @@ int guess_gain( char *fitsfilename, char *resulting_sextractor_cl_parameter_stri
   if ( 1 != check_gain_in_default_sex_result ) {
    resulting_sextractor_cl_parameter_string[0]= '\0';
    if ( 2 != check_gain_in_default_sex_result ) {
+    // A GAIN_KEY set in default.sex (result 2) is the user's choice; otherwise
+    // keep SExtractor from replacing the GAIN of default.sex with a header value
+    strcpy( resulting_sextractor_cl_parameter_string, SEXTRACTOR_IGNORE_HEADER_GAIN );
     fprintf( stderr, "The gain value (GAIN=%.3lf) from default.sex will be used for image %s\nThe above guess is based on the non-default gain value specified in default.sex by user\n", guessed_gain, fitsfilename );
    }
    return 0;
@@ -203,7 +233,7 @@ int guess_gain( char *fitsfilename, char *resulting_sextractor_cl_parameter_stri
    if ( gain_from_fits_header != -99.9 ) {
     fits_close_file( fptr, &status ); // close file
     guessed_gain= gain_from_fits_header;
-    sprintf( resulting_sextractor_cl_parameter_string, " -GAIN %.3lf ", guessed_gain );
+    sprintf( resulting_sextractor_cl_parameter_string, " -GAIN %.3lf " SEXTRACTOR_IGNORE_HEADER_GAIN, guessed_gain );
     fprintf( stderr, "The gain value (GAIN=%.3lf) is set based on the FITS header key BUNIT=%s of the image %s\n", guessed_gain, str, fitsfilename );
     return 0;
    }
@@ -216,7 +246,7 @@ int guess_gain( char *fitsfilename, char *resulting_sextractor_cl_parameter_stri
     gain_from_fits_header= 1.0;       // TICA TESS FFI
     fits_close_file( fptr, &status ); // close file
     guessed_gain= gain_from_fits_header;
-    sprintf( resulting_sextractor_cl_parameter_string, " -GAIN %.3lf ", guessed_gain );
+    sprintf( resulting_sextractor_cl_parameter_string, " -GAIN %.3lf " SEXTRACTOR_IGNORE_HEADER_GAIN, guessed_gain );
     fprintf( stderr, "The gain value (GAIN=%.3lf) is set based on the FITS header key UNITS=%s of the image %s\n", guessed_gain, str, fitsfilename );
     return 0;
    }
@@ -236,7 +266,7 @@ int guess_gain( char *fitsfilename, char *resulting_sextractor_cl_parameter_stri
     if ( bitpix == -32 ) {
      fits_close_file( fptr, &status ); // close file
      guessed_gain= 0.0;
-     sprintf( resulting_sextractor_cl_parameter_string, "-GAIN %.3lf ", guessed_gain );
+     sprintf( resulting_sextractor_cl_parameter_string, "-GAIN %.3lf " SEXTRACTOR_IGNORE_HEADER_GAIN, guessed_gain );
      fprintf( stderr, "The gain value is set to 0 for a BITPIX = -32 DSLR image %s\n", fitsfilename );
      return 0;
     }
@@ -250,7 +280,7 @@ int guess_gain( char *fitsfilename, char *resulting_sextractor_cl_parameter_stri
   if ( status == 0 ) {
    fits_close_file( fptr, &status ); // close file
    guessed_gain= gain_from_fits_header;
-   sprintf( resulting_sextractor_cl_parameter_string, "-GAIN %.3lf ", guessed_gain );
+   sprintf( resulting_sextractor_cl_parameter_string, "-GAIN %.3lf " SEXTRACTOR_IGNORE_HEADER_GAIN, guessed_gain );
    fprintf( stderr, "The gain value (EGAIN=%.3lf) is obtained from the FITS header of the image %s\n", guessed_gain, fitsfilename );
    return 0;
   }
@@ -260,11 +290,14 @@ int guess_gain( char *fitsfilename, char *resulting_sextractor_cl_parameter_stri
   fits_read_key( fptr, TDOUBLE, "GAIN", &gain_from_fits_header, comment_str, &status );
   if ( status == 0 ) {
    if ( 0 == check_if_gain_keyword_comment_looks_suspicious( comment_str ) ) {
-    fits_close_file( fptr, &status ); // close file
     // check if the gain value looks reasonable
     if ( gain_from_fits_header >= 0.0 ) {
+     // Close the file only here: a negative GAIN falls through to the
+     // keyword reads below, which need the file open (they used to read
+     // the freed fitsfile structure and crashed)
+     fits_close_file( fptr, &status ); // close file
      guessed_gain= gain_from_fits_header;
-     sprintf( resulting_sextractor_cl_parameter_string, "-GAIN %.3lf ", guessed_gain );
+     sprintf( resulting_sextractor_cl_parameter_string, "-GAIN %.3lf " SEXTRACTOR_IGNORE_HEADER_GAIN, guessed_gain );
      fprintf( stderr, "The gain value (GAIN=%.3lf) is obtained from the FITS header of the image %s\n", guessed_gain, fitsfilename );
      return 0;
     } // if( gain_from_fits_header >= 0.0 ) {
@@ -277,7 +310,7 @@ int guess_gain( char *fitsfilename, char *resulting_sextractor_cl_parameter_stri
   if ( status == 0 ) {
    fits_close_file( fptr, &status ); // close file
    guessed_gain= gain_from_fits_header;
-   sprintf( resulting_sextractor_cl_parameter_string, "-GAIN %.3lf ", guessed_gain );
+   sprintf( resulting_sextractor_cl_parameter_string, "-GAIN %.3lf " SEXTRACTOR_IGNORE_HEADER_GAIN, guessed_gain );
    fprintf( stderr, "The gain value (CCDSENS=%.3lf) is obtained from the FITS header of the image %s\n", guessed_gain, fitsfilename );
    return 0;
   }
@@ -287,7 +320,7 @@ int guess_gain( char *fitsfilename, char *resulting_sextractor_cl_parameter_stri
   if ( status == 0 ) {
    fits_close_file( fptr, &status ); // close file
    guessed_gain= gain_from_fits_header;
-   sprintf( resulting_sextractor_cl_parameter_string, "-GAIN %.3lf ", guessed_gain );
+   sprintf( resulting_sextractor_cl_parameter_string, "-GAIN %.3lf " SEXTRACTOR_IGNORE_HEADER_GAIN, guessed_gain );
    fprintf( stderr, "The gain value (CCDGAIN=%.3lf) is obtained from the FITS header of the image %s\n", guessed_gain, fitsfilename );
    return 0;
   }
@@ -297,7 +330,7 @@ int guess_gain( char *fitsfilename, char *resulting_sextractor_cl_parameter_stri
   if ( status == 0 ) {
    fits_close_file( fptr, &status ); // close file
    guessed_gain= gain_from_fits_header;
-   sprintf( resulting_sextractor_cl_parameter_string, "-GAIN %.3lf ", guessed_gain );
+   sprintf( resulting_sextractor_cl_parameter_string, "-GAIN %.3lf " SEXTRACTOR_IGNORE_HEADER_GAIN, guessed_gain );
    fprintf( stderr, "The gain value (CVF=%.3lf) is obtained from the FITS header of the image %s\n", guessed_gain, fitsfilename );
    return 0;
   }
@@ -307,7 +340,7 @@ int guess_gain( char *fitsfilename, char *resulting_sextractor_cl_parameter_stri
   if ( status == 0 ) {
    fits_close_file( fptr, &status ); // close file
    guessed_gain= gain_from_fits_header;
-   sprintf( resulting_sextractor_cl_parameter_string, "-GAIN %.3lf ", guessed_gain );
+   sprintf( resulting_sextractor_cl_parameter_string, "-GAIN %.3lf " SEXTRACTOR_IGNORE_HEADER_GAIN, guessed_gain );
    fprintf( stderr, "The gain value (GAINCCD=%.3lf) is obtained from the FITS header of the image %s\n", guessed_gain, fitsfilename );
    return 0;
   } else {
@@ -315,7 +348,9 @@ int guess_gain( char *fitsfilename, char *resulting_sextractor_cl_parameter_stri
    fits_close_file( fptr, &status ); // close file
    if ( raise_unset_gain_warning == 1 )
     fprintf( stderr, "WARNING: no gain value could be found for the image %s\nPlease specify it using GAIN keyword in default.sex or image FITS header,\notherwise aperture photometry error estimates will be unreliable and\nPSF-fitting photometry with PSFEx will not be possible at all.\n", fitsfilename );
-   resulting_sextractor_cl_parameter_string[0]= '\0';
+   // A GAIN keyword rejected above (a gain switch position, a negative value)
+   // must not reach SExtractor either: it should use the GAIN of default.sex
+   strcpy( resulting_sextractor_cl_parameter_string, SEXTRACTOR_IGNORE_HEADER_GAIN );
    return 0;
   }
   //

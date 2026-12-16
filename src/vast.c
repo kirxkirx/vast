@@ -619,6 +619,10 @@ void drop_one_point_that_changes_fit_the_most( double *poly_x_external, double *
   } // if( param_use_photocurve!=0 ){
 
   if ( i_drop == -1 ) {
+   if ( wpolyfit_exit_code != 0 ) {
+    // No reference chi2 to compare with (and chi2 was not set): drop nothing
+    break;
+   }
    chi2_best= chi2;
    continue;
   }
@@ -1150,6 +1154,8 @@ int main( int argc, char **argv ) {
  //	double faintest_stars = FAINTEST_STARS_ANYMAG; //FAINTEST_STARS;
 
  int wpolyfit_exit_code= 0;
+ int number_of_calibration_coefficients_in_use;
+ double lin_mag_plane[3];
 
  int min_number_of_stars_for_magnitude_calibration= MIN_NUMBER_STARS_POLY_MAG_CALIBR;
 
@@ -2242,8 +2248,8 @@ int main( int argc, char **argv ) {
   guess_saturation_limit_operation_mode= 0;
   fprintf( stderr, "transient search mode: no UTC-to-TT time system conversion will be performed!!!\n" );
   convert_timesys_to_TT= 0;
-  fprintf( stderr, "transient search mode: setting the maximum acceptable SExtractor flag to 3\n" );
   maxsextractorflag= 99; // 3 + 4; // we want to accept all sorts of blended and saturated sources
+  fprintf( stderr, "transient search mode: setting the maximum acceptable SExtractor flag to %d (accept blended, saturated and all other flagged sources)\n", maxsextractorflag );
   fprintf( stderr, "transient search mode: disabling rejectin of images with elliptical stars\n" );
   param_nodiscardell= 1;
   fprintf( stderr, "transient search mode: not discarding large sources\n" );
@@ -4816,33 +4822,46 @@ counter_rejected_bad_psf_fit+= filter_on_float_parameters( STAR2, NUMBER2, sextr
        }
       }
 
-      //// Redo the final fit here, just in case
-      // if ( photometric_calibration_type == 0 ) {
-      //  wpolyfit_exit_code= wlinearfit( poly_x, poly_y, poly_err, N_good_stars, poly_coeff, NULL );
-      // } else {
-      //  wpolyfit_exit_code= wpolyfit( poly_x, poly_y, poly_err, N_good_stars, poly_coeff, NULL );
-      // }
-      //  Redo the final fit here, just in case
-      // if ( photometric_calibration_type == 0 ) {
-      if ( photometric_calibration_type == PHOTOMETRIC_LINEAR ) {
-       fprintf( stderr, "Computing weighted linear magnitude calibration.\n" );
-       wpolyfit_exit_code= wlinearfit( poly_x, poly_y, poly_err, N_good_stars, poly_coeff, NULL );
-       //} else if ( photometric_calibration_type == 4 ) {
-      } else if ( photometric_calibration_type == PHOTOMETRIC_ROBUST_LINEAR ) {
-       fprintf( stderr, "Computing robust linear magnitude calibration.\n" );
-       wpolyfit_exit_code= robustlinefit( poly_x, poly_y, N_good_stars, poly_coeff );
-       // !!! poly_coeff[4] is not supposed to be used as an actual polynomial coefficient - we use it as a flag instead
-       poly_coeff[4]= 6.0; // Set fit function type for fit_mag_calib.c
-      } else {
-       fprintf( stderr, "Computing polynomial magnitude calibration.\n" );
-       wpolyfit_exit_code= wpolyfit( poly_x, poly_y, poly_err, N_good_stars, poly_coeff, NULL );
-      }
-      /* Above we assume that parabola was a reasonable approximation.
-                                                           Now we use photocurve for magnitude calibration if param_use_photocurve is set. */
-      if ( param_use_photocurve != 0 && wpolyfit_exit_code == 0 ) {
-       fprintf( stderr, "Computing 'photocurve' magnitude calibration.\n" );
-       wpolyfit_exit_code= fit_photocurve( poly_x, poly_y, poly_err, N_good_stars, poly_coeff, &param_use_photocurve, NULL );
-       poly_coeff[4]= (double)param_use_photocurve;
+      // The final fit and the photocurve step run only if the check above
+      // passed: the final fit used to overwrite the exit code set by ERROR03,
+      // so such an image was kept, unlike after ERROR01 and ERROR02
+      if ( N_good_stars >= min_number_of_stars_for_magnitude_calibration ) {
+       //// Redo the final fit here, just in case
+       // if ( photometric_calibration_type == 0 ) {
+       //  wpolyfit_exit_code= wlinearfit( poly_x, poly_y, poly_err, N_good_stars, poly_coeff, NULL );
+       // } else {
+       //  wpolyfit_exit_code= wpolyfit( poly_x, poly_y, poly_err, N_good_stars, poly_coeff, NULL );
+       // }
+       //  Redo the final fit here, just in case
+       // if ( photometric_calibration_type == 0 ) {
+       if ( photometric_calibration_type == PHOTOMETRIC_LINEAR ) {
+        fprintf( stderr, "Computing weighted linear magnitude calibration.\n" );
+        wpolyfit_exit_code= wlinearfit( poly_x, poly_y, poly_err, N_good_stars, poly_coeff, NULL );
+        //} else if ( photometric_calibration_type == 4 ) {
+       } else if ( photometric_calibration_type == PHOTOMETRIC_ROBUST_LINEAR ) {
+        fprintf( stderr, "Computing robust linear magnitude calibration.\n" );
+        wpolyfit_exit_code= robustlinefit( poly_x, poly_y, N_good_stars, poly_coeff );
+        // !!! poly_coeff[4] is not supposed to be used as an actual polynomial coefficient - we use it as a flag instead
+        poly_coeff[4]= 6.0; // Set fit function type for fit_mag_calib.c
+       } else {
+        fprintf( stderr, "Computing polynomial magnitude calibration.\n" );
+        wpolyfit_exit_code= wpolyfit( poly_x, poly_y, poly_err, N_good_stars, poly_coeff, NULL );
+       }
+       /* Above we assume that parabola was a reasonable approximation.
+                                                            Now we use photocurve for magnitude calibration if param_use_photocurve is set. */
+       if ( param_use_photocurve != 0 && wpolyfit_exit_code == 0 ) {
+        if ( N_good_stars < MIN_NUMBER_OF_POINTS_FOR_PHOTOCURVE_FIT ) {
+         // The photocurve has four parameters: drop this image like any other
+         // image that cannot be calibrated (fit_photocurve() used to crash the run)
+         wpolyfit_exit_code= 1;
+         fprintf( stderr, "ERROR04 - too few stars for 'photocurve' magnitude calibration of %s: %d (need at least %d)\n", input_images[n], N_good_stars, MIN_NUMBER_OF_POINTS_FOR_PHOTOCURVE_FIT );
+         write_string_to_individual_image_log( sextractor_catalog, "main(): ", "ERROR: too few stars for 'photocurve' magnitude calibration ", "" );
+        } else {
+         fprintf( stderr, "Computing 'photocurve' magnitude calibration.\n" );
+         wpolyfit_exit_code= fit_photocurve( poly_x, poly_y, poly_err, N_good_stars, poly_coeff, &param_use_photocurve, NULL );
+         poly_coeff[4]= (double)param_use_photocurve;
+        }
+       }
       }
 
       /* Write calibration parameters to log files */
@@ -4860,6 +4879,33 @@ counter_rejected_bad_psf_fit+= filter_on_float_parameters( STAR2, NUMBER2, sextr
        wpolyfit_exit_code= robustzeropointfit( poly_x, poly_y, poly_err, N_good_stars, poly_coeff );
        // write_magnitude_calibration_param_log( poly_coeff, input_images[n] );
        write_magnitude_calibration_param_log( poly_coeff, filename_for_magnitude_calibration_log );
+      }
+     }
+     // A fit may report success with coefficients that are not finite (for
+     // example a line through two stars of the same instrumental magnitude);
+     // every magnitude of the image would then be NaN. Check the coefficients
+     // the transformation below uses: poly_coeff[0..3] of the photocurve
+     // (poly_coeff[4] is its type), poly_coeff[0..2] of the parabola, the
+     // lines and the zero point, and the plane of the position-dependent correction.
+     if ( wpolyfit_exit_code == 0 ) {
+      number_of_calibration_coefficients_in_use= 3;
+      if ( param_use_photocurve != 0 ) {
+       number_of_calibration_coefficients_in_use= 4;
+      }
+      if ( 0 == fit_coefficients_are_finite( poly_coeff, number_of_calibration_coefficients_in_use ) ) {
+       wpolyfit_exit_code= 1;
+      }
+      if ( apply_position_dependent_correction == 1 ) {
+       lin_mag_plane[0]= lin_mag_A;
+       lin_mag_plane[1]= lin_mag_B;
+       lin_mag_plane[2]= lin_mag_C;
+       if ( 0 == fit_coefficients_are_finite( lin_mag_plane, 3 ) ) {
+        wpolyfit_exit_code= 1;
+       }
+      }
+      if ( wpolyfit_exit_code != 0 ) {
+       fprintf( stderr, "ERROR05 - the magnitude calibration of %s has non-finite coefficients (%d stars)\n", input_images[n], N_good_stars );
+       write_string_to_individual_image_log( sextractor_catalog, "main(): ", "ERROR: the magnitude calibration has non-finite coefficients ", "" );
       }
      }
      fprintf( stderr, "Used %d stars for magnitude calibration (after filtering).\n", N_good_stars );

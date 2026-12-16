@@ -40,6 +40,13 @@ Update this file as you learn new things.
 - `make` must be run without `-j` (no parallel builds)
 - `gcc -fsyntax-only -I src` is fast for checking C syntax before full build
 - Full build takes several minutes
+- `make` deletes the PDF and PS files under src/ (GNUmakefile 'rm -f `find src/ -name '*.pdf'`',
+  and lib/compile_gsl.sh, lib/compile_cfitsio.sh), so after a build git shows the bundled
+  library manuals as deleted. Never stage those deletions; `git checkout -- <path>` restores
+  them.
+- Local fixes in bundled WCSTools sources carry a `VaST:` comment and are listed in the header
+  of lib/compile_wcstools.sh, so an upgrade can carry them over (2026-12: libwcs/wcsinit.c
+  PVi_j loop started at k = MAXPV, one past prj.ppv[2*MAXPV] and projppv[2*MAXPV]; UBSan).
 
 ## Shell Scripts
 
@@ -206,6 +213,16 @@ Checking:
 - When the amplitude flag is set, the max field holds the MEAN magnitude and the amplitude is the FULL peak-to-peak range (per AAVSO VSX docs); the mean may sit near quiescence for dwarf-nova-like stars, so "brightest expected" = mean - full amplitude is the conservative choice.
 - ASAS-SN sentinel mean mags of 99.99 exist in asassnv.csv - always range-check magnitudes (accept roughly -5..30) before arithmetic.
 - asassnv.csv format detection in check_catalogs_offline.c skips lines shorter than 180 chars BEFORE looking for the 'source_id' header token - a short header line silently leaves the parser in old-format mode (matters when crafting test CSVs).
+- vsx.dat records are NOT all the same length (2026-12): the OID field is I7, right-justified,
+  and OIDs >= 10000000 have 8 digits that push every later field one byte right (Dec 2026 copy:
+  9743792 records of 205 characters, 556968 of 206, the latter exactly the 8-digit OIDs).
+  Read at the standard columns they lost the last digit of RA/Dec, got an empty Type (so a Mira
+  lost its relaxed ATTENTION threshold) and a name with a leading blank. vsx_record_column_shift()
+  in check_catalogs_offline.c derives the shift from the OID digits, not from the line length;
+  search_vsx() and vsx_index_position() in catalog_index.h both use it (INDEX_VERSION 0x56415303).
+  The vsx.dat branch of verify_catalog_structure() in lib/update_offline_catalogs.sh discounts
+  the same shift: comparing raw lengths would refuse every download whose last two records
+  differ in OID width. Any other reader of vsx.dat columns (WinVast too) needs the same rule.
 
 ## Airmass-aware zero-point for forced photometry (2026-07-06)
 
@@ -2467,4 +2484,132 @@ The offline catalog matcher reads the authoritative VSX and ASAS-SN files. It bu
 
 The artificial-star driver shares its two fixed reference extractions within one invocation. To repeat a simulation with fresh extractions, set `NMW_ARTSTAR_REFERENCE_CACHE=no`. To omit human-review graphics and UV Ceti annotations on injected frames, set `NMW_ARTSTAR_COMPACT_REPORT=yes`. The uninjected purity baseline always uses the full report.
 
-The small regressions can be run separately from the full system test. They are `util/examples/test_catalog_index.sh`, `util/examples/test_transient_prefilter.sh`, `util/examples/test_forced_photometry_window.py`, `util/examples/test_artificial_star_injection.py`, and `util/artificial_star_test_for_transient_search/test_reference_cache.sh`.
+The small regressions can be run separately from the full system test. They are `util/examples/test_catalog_index.sh`, `util/examples/test_image_header_guesses.sh`, `util/examples/test_sextractor_catalog_tail.sh`, `util/examples/test_photocurve_few_stars.sh`, `util/examples/test_transient_prefilter.sh`, `util/examples/test_forced_photometry_window.py`, `util/examples/test_artificial_star_injection.py`, and `util/artificial_star_test_for_transient_search/test_reference_cache.sh`.
+
+## Gain passed to SExtractor (src/guess_saturation_limit.c, 2026-12)
+
+- SExtractor (both bundled versions, field.c) takes the gain from the image header keyword named by
+  GAIN_KEY (default GAIN) whenever the header has it, and only otherwise uses GAIN from the
+  configuration file or the command line. So `-GAIN` alone did not work: images with
+  "EGAIN = 0.38 / e-/ADU" plus "GAIN = 30 / Sensor gain" (N.I.N.A.; the TTU QHY600M frames carry
+  "GAIN = 30 / Sensor gain") were measured with gain 30, and a non-default GAIN of default.sex
+  (0.37 or 0.83 in the NMW configurations) was overridden in the same way while the log said it
+  was used. guess_gain() now appends `-GAIN_KEY nogain` whenever it decides the gain (also when
+  default.sex decides it, or when no gain is found). It leaves out the option only when default.sex
+  sets GAIN_KEY itself (check_gain_in_default_sex() returns 2; see EXCLUDEREFIMAGE_GAIN_KEY in
+  test_vast.sh). SExtractor compares keyword names case-sensitively and stores GAIN_KEY in a
+  char[8], so the dummy name has to be lowercase and at most 7 characters long. This changes the
+  FLUXERR/MAGERR of every field whose header GAIN differs from the gain VaST chose, TTU
+  included. The SATURATE keyword (SATUR_KEY) can override -SATUR_LEVEL in the same way; not
+  changed.
+- check_if_gain_keyword_comment_looks_suspicious() (GAIN comment with both "switch" and
+  "position" = a gain switch setting, not e-/ADU) could never match before 2026-12: memmem() got
+  sizeof(pointer) as the comment length. It is now a case-insensitive strstr(). None of the GAIN
+  comments in the test data (Sensor gain, Maximum equivalent gain, Camera gain, [e-/adu]...)
+  matches.
+- A negative GAIN closed the FITS file and then read the next keywords through the freed
+  fitsfile (Valgrind; segfault, exit 139). util/examples/test_image_header_guesses.sh covers all
+  three cases and the Kourovka SBG date fallback, using images it makes itself.
+
+## Kourovka SBG date fallback (src/kourovka_sbg_date.c, 2026-12)
+
+- gettime() calls it for every image without a date keyword. It read 64 KB with getc() into a
+  char (0xFF ended the read; where char is unsigned, EOF was never seen), searched 65455 bytes
+  whatever the file size (uninitialized memory for small files, Valgrind), and did not check the
+  sscanf() results. All three are fixed. Known leftover, not fixed: after a successful parse gettime()
+  leaves status 0, and the DATEOBS conversion below runs only for status 202. A synthetic SBG
+  header gets "Yes this is an image from Kourovka SBG camera!" and then JD 0. This was never
+  checked with a real SBG image (none in the test data).
+
+## Self-exclusion in the local astrometric correction (src/solve_plate_with_UCAC5.c, 2026-12)
+
+- The four neighbour scans of correct_measured_positions() and
+  correct_measured_positions_bruteforce() skipped the target star with `distance == 0.0`. The
+  distance of a star to itself, acos( cos^2(dec) + sin^2(dec) ), rounds to 0 for about 78% of
+  declinations, to 0.003-0.004 arcsec for about 18% (23% with -march=native FMA contraction)
+  and to NaN for about 4%. So about one star in six counted its own residual in the variance that ranks the
+  radii and in the mean that becomes its correction, and a one-ulp difference in a star's Dec,
+  as produced by different builds of the math libraries, moved its correction by up to
+  0.1 arcsec. The scans now compare the
+  pixel position of the pool entry with the target's (bit-identical, as the pool is a struct copy).
+  Do not identify a self-match by an exact zero angular distance anywhere;
+  src/local_zeropoint_correction.c does it right with an index comparison.
+
+## SExtractor catalog columns after MAG_AUTO (src/parse_sextractor_catalog.h, 2026-12)
+
+- The tail depends on the parameter file and on the PSF model:
+  - default.param: no tail (24 columns).
+  - default_flag.param: IMAFLAGS_ISO (25).
+  - psfex_sextractor_2nd_pass.param: CHI2_PSF (25), or CHI2_PSF XWIN_IMAGE YWIN_IMAGE (27).
+  - psfex_sextractor_2nd_pass_flag.param: IMAFLAGS_ISO CHI2_PSF (26), or with XWIN_IMAGE
+    YWIN_IMAGE appended (28).
+  The bundled SExtractor 2.25.2 appends the context parameters of a variable PSF model
+  (default.psfex PSFVAR_KEYS XWIN_IMAGE,YWIN_IMAGE; psf.c add_key) that the parameter file does
+  not request, so with the shipped default.psfex PSF catalogs have 27/28 columns. The bundled
+  2.19.5 does not append them (25/26), and neither version does for a PSF model without
+  context (PSFVAR_DEGREES 0, POLNAXIS = 0). The autodetect_aper*.param and .apphot runs never
+  get PSF columns.
+- Formats: IMAFLAGS_ISO "%9u", CHI2_PSF "%9.4g" (whole numbers such as "0", and 1000-9999,
+  have no decimal point), XWIN/YWIN_IMAGE "%11.4f". The parser now goes by the number of
+  tail tokens: 3 = CHI2_PSF + two context columns, 2 or 4+ = flag then CHI2_PSF, 1 = the flag
+  if it is digits only, else CHI2_PSF. Before the fix it read the 27-column tail as flag =
+  (int)CHI2_PSF and chi2 = XWIN_IMAGE. Still ambiguous: an integer-looking CHI2_PSF as the
+  only tail token (read as a flag), and a PSF model with other than two context columns.
+- CHI2_PSF from these builds is tiny on real frames (1e-14..1e-7 on sample91 and Gaia16aye),
+  so the misread flagged no star there (91 frames, 23482 detections, no status change). It only
+  put XWIN_IMAGE into psf_chi2, which pgfv shows and the disabled -2 filter of
+  filter_on_float_parameters() would use. util/examples/test_sextractor_catalog_tail.sh compiles
+  a probe against the header and checks every layout.
+
+## Magnitude calibration with very few comparison stars (2026-12)
+
+- vast.c lets the calibration go ahead with MIN( MIN(NUMBER2,NUMBER3)/3, 40 ) stars (at least 1), so
+  sparse or clouded frames reach the fit functions with 1-3 stars. The photocurve
+  (--photocurve, -o) has four parameters; gsl_multifit_fdfsolver_alloc() refuses n < p. With the
+  default GSL error handler that aborts (lib/fit_photocurve, exit 134); in vast the handler is
+  already off (wpolyfit() switches it off), the alloc returns NULL and gsl_multifit_fdfsolver_set()
+  segfaults, which killed the whole run (12 frames of a 90x90 crop of sample91, 3 stars: exit 139).
+  fit_photocurve() now returns 1 for fewer than MIN_NUMBER_OF_POINTS_FOR_PHOTOCURVE_FIT (4)
+  points. vast.c drops such an image like any other image whose calibration fails (ERROR04,
+  status=ERROR, "Magnitude calibration failure. Dropping image."). lib/fit_photocurve exits 1. The
+  interactive fit_mag_calib already switches the photocurve off for fewer than 8 stars. Four or more
+  points are fitted as before (with exactly 4 the reduced chi2 divides by zero dof, as it always did).
+- The parabola and the line had the same hole without a crash. gsl_multifit_wlinear() (bundled
+  GSL 2.4 and the system GSL alike) returns success for fewer points than parameters, with
+  garbage coefficients: wpolyfit() gives 0 0 0 for one point and inf/NaN for two (sometimes
+  zeros, depending on the data and the memory state); wlinearfit() gives inf inf for one point.
+  In vast the image then kept status=OK, and every star on it got the magnitude NaN (seen in the
+  out*.dat of sparse 100x100 crops of sample91 with 1-2 comparison stars; also NaN in WinVast's
+  calib_param files). wpolyfit() now refuses n < 3 and wlinearfit() n < 2. Both return 1, print
+  one line, and leave poly_coeff[] untouched; wlinearfit() refuses before its own reset of
+  poly_coeff[0..3]. Both still call gsl_set_error_handler_off() first, because later GSL calls in
+  vast rely on the handler being off. Callers checked: drop_one_point_that_changes_fit_the_most()
+  (>= 10 stars; if its reference fit fails it no longer reads an unset chi2), the
+  first-approximation and in-loop refits of vast.c (on refusal the outlier loops keep the previous
+  coefficients and still end, as every pass removes a star or stops), fit_parabola_wpolyfit
+  (exits 1), solve_plate_with_UCAC5.c (zero magnitude-dependent correction for fewer than two
+  matched stars), lc.c (returns for N < 3), and fit_mag_calib (the interactive parabola only runs
+  with >= 3 stars).
+- ERROR03 ("too few stars for magnitude calibration" after the second outlier pass) used to be
+  overwritten by the "Redo the final fit here, just in case" refit right after it. The refit and the
+  photocurve step now run only when the ERROR03 check passed. On the 91 sample frames ERROR03 never
+  fires: 26-95 stars detected, min_number_of_stars_for_magnitude_calibration =
+  MIN( MIN(NUMBER2,NUMBER3)/3, MIN_NUMBER_STARS_POLY_MAG_CALIBR = 40 ) is 8-29, and 20-81 stars
+  are left after filtering. Firing needs the outlier passes to throw out about two thirds of the
+  comparison stars. It fired once in 50 sparse crop sets (600 frames), and that image was dropped anyway because
+  the refit then failed.
+- After the calibration, vast.c drops an image whose coefficients are not finite (ERROR05, naming the
+  image). It checks poly_coeff[0..3] for the photocurve (poly_coeff[4] is the function type),
+  poly_coeff[0..2] for the other types including the zero point (robustzeropointfit() can give
+  NaN), and the plane lin_mag_A/B/C of the position-dependent correction. The test is
+  fit_coefficients_are_finite() in wpolyfit.c (isnan()/isinf(), like lightcurve_io.h). An example
+  of a fit that reports success with inf: robustlinefit() through two stars of the same
+  instrumental magnitude.
+- A dropped image gets status=ERROR, no observations in the lightcurves, and no new stars in the
+  star list; it does not count as matched. A later frame that only matched through stars added
+  from a NaN-calibrated frame may now fail to match: seen once on the crops, a frame that had been
+  "OK" with all-NaN magnitudes.
+- Unchanged where the fit was possible: all 91 sample frames give byte-identical out*.dat and
+  status columns for the default (parabola), -t 0 and --photocurve runs, and wpolyfit()/
+  wlinearfit() give bit-identical coefficients for n >= 3 and n >= 2.
+  util/examples/test_photocurve_few_stars.sh covers all three fits and the finite-value test.

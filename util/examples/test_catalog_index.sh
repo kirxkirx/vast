@@ -16,6 +16,11 @@ csv=lib/catalogs/asassnv.csv
 vsx_row() {
  printf '%-8s%-30s %s %9.5f %9.5f %-9s                     %s\n' 1 "$1" 0 "$2" "$3" L "    $4   G"
 }
+# An OID of 10000000 or more is one digit wider than the I7 OID field and
+# shifts every following field one byte to the right, as in the real vsx.dat.
+vsx_row8() {
+ printf '%s %-30s %s %9.5f %9.5f %-9s                     %s\n' 10870000 "$1" 0 "$2" "$3" "$4" "    $5   V"
+}
 {
  vsx_row FAINT 100.0 -0.00056 19.050
  vsx_row BRIGHT 100.0 0.00222 12.100
@@ -23,6 +28,14 @@ vsx_row() {
  vsx_row TIED 359.999 1.09995 12.000
  vsx_row POLAR 180 89.999 12.000
  vsx_row SOUTH 230 -89.999 12.000
+ # Read at the unshifted columns, the 8-digit records would lose the last
+ # digit of Dec (NEAR8) or RA (EAST8) and tie with the record before them,
+ # and the Mira would lose its type and get a false ATTENTION line.
+ vsx_row NEAR7 50 20 12.000
+ vsx_row8 NEAR8 50 20.00009 SR 12.000
+ vsx_row EAST7 60 30 12.000
+ vsx_row8 EAST8 60.00009 30 SR 12.000
+ vsx_row8 MIRA8 272.32858 -25.90994 M 6.950
 } > "$vsx"
 {
  printf '%s%180s\n' 'source_id,asassn_name,other_names,raj2000,dej2000,l,b,mean_vmag,amplitude,period,variable_type,' tail
@@ -56,6 +69,23 @@ run_cases() {
  cat status result warning
  query 1 2
  grep -qx 1 status
+ cat status result warning
+ query 50 20.00009
+ grep -q '"  NEAR8' result
+ grep -qx 'Type: SR' result
+ cat status result warning
+ query 60.00009 30
+ grep -q '"  EAST8' result
+ cat status result warning
+ query 272.32858 -25.90994 H 3.4
+ grep -q '"  MIRA8' result
+ grep -qx 'Type: M' result
+ grep -A 1 '#   Max.' result | tail -n 1 | grep -q '^    6.950   V'
+ # A Mira 3.55 mag above its maximum is within the 4 mag Mira threshold
+ if grep -q 'mag brighter than the' result; then
+  echo 'FAIL: false ATTENTION for a Mira with an 8-digit OID' >&2
+  exit 1
+ fi
  cat status result warning
 }
 mkdir "$vsx.idx.lock" "$csv.idx.lock"

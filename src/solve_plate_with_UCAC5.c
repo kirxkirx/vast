@@ -5722,10 +5722,15 @@ int correct_measured_positions( struct detected_star *stars, int N, double searc
   }
  }
 
- wlinearfit( x, z1, y, N_good, poly_coeff, NULL );
+ if ( 0 != wlinearfit( x, z1, y, N_good, poly_coeff, NULL ) ) {
+  // fewer than two matched stars: no magnitude-dependent correction
+  poly_coeff[0]= poly_coeff[1]= 0.0;
+ }
  C1= poly_coeff[0];
  A1= poly_coeff[1];
- wlinearfit( x, z2, y, N_good, poly_coeff, NULL );
+ if ( 0 != wlinearfit( x, z2, y, N_good, poly_coeff, NULL ) ) {
+  poly_coeff[0]= poly_coeff[1]= 0.0;
+ }
  C2= poly_coeff[0];
  A2= poly_coeff[1];
 //
@@ -5857,8 +5862,11 @@ int correct_measured_positions( struct detected_star *stars, int N, double searc
     ///
     distance= compute_distance_on_sphere( only_good_starsmatched_with_catalog[i].ra_deg_measured, only_good_starsmatched_with_catalog[i].dec_deg_measured, target_ra, target_dec );
     if ( distance < current_search_radius ) {
-     if ( distance == 0.0 )
-      continue; //
+     // Identify the target by its pixel position, not by distance == 0.0:
+     // the self-distance acos( cos^2(dec) + sin^2(dec) ) rounds to 0, to a
+     // tiny positive number (about one star in six) or to NaN.
+     if ( only_good_starsmatched_with_catalog[i].x_pix == target_x_pix && only_good_starsmatched_with_catalog[i].y_pix == target_y_pix )
+      continue; // the target star itself
      z1_local[N_good]= ra_diff_normalized_for_wraparound( only_good_starsmatched_with_catalog[i].catalog_ra, only_good_starsmatched_with_catalog[i].corrected_mag_ra );
      z2_local[N_good]= only_good_starsmatched_with_catalog[i].catalog_dec - only_good_starsmatched_with_catalog[i].corrected_mag_dec;
      N_good++;
@@ -5919,8 +5927,8 @@ int correct_measured_positions( struct detected_star *stars, int N, double searc
    //
    distance= compute_distance_on_sphere( only_good_starsmatched_with_catalog[i].ra_deg_measured, only_good_starsmatched_with_catalog[i].dec_deg_measured, target_ra, target_dec );
    if ( distance < best_search_radius ) {
-    if ( distance == 0.0 )
-     continue; //
+    if ( only_good_starsmatched_with_catalog[i].x_pix == target_x_pix && only_good_starsmatched_with_catalog[i].y_pix == target_y_pix )
+     continue; // the target star itself
     // Wrap-normalized, like the first scan above: a raw difference across
     // the RA=0/360 seam contributes ~+-360 deg to the correction MEAN and
     // wrecks the corrected positions of every target near the seam (found
@@ -6199,10 +6207,15 @@ int correct_measured_positions_bruteforce( struct detected_star *stars, int N, d
   }
  }
 
- wlinearfit( x, z1, y, N_good, poly_coeff, NULL );
+ if ( 0 != wlinearfit( x, z1, y, N_good, poly_coeff, NULL ) ) {
+  // fewer than two matched stars: no magnitude-dependent correction
+  poly_coeff[0]= poly_coeff[1]= 0.0;
+ }
  C1= poly_coeff[0];
  A1= poly_coeff[1];
- wlinearfit( x, z2, y, N_good, poly_coeff, NULL );
+ if ( 0 != wlinearfit( x, z2, y, N_good, poly_coeff, NULL ) ) {
+  poly_coeff[0]= poly_coeff[1]= 0.0;
+ }
  C2= poly_coeff[0];
  A2= poly_coeff[1];
 //
@@ -6293,8 +6306,8 @@ int correct_measured_positions_bruteforce( struct detected_star *stars, int N, d
     ///
     distance= compute_distance_on_sphere( only_good_starsmatched_with_catalog[i].ra_deg_measured, only_good_starsmatched_with_catalog[i].dec_deg_measured, target_ra, target_dec );
     if ( distance < current_search_radius ) {
-     if ( distance == 0.0 )
-      continue; //
+     if ( only_good_starsmatched_with_catalog[i].x_pix == target_x_pix && only_good_starsmatched_with_catalog[i].y_pix == target_y_pix )
+      continue; // the target star itself
      z1_local[N_good]= ra_diff_normalized_for_wraparound( only_good_starsmatched_with_catalog[i].catalog_ra, only_good_starsmatched_with_catalog[i].corrected_mag_ra );
      z2_local[N_good]= only_good_starsmatched_with_catalog[i].catalog_dec - only_good_starsmatched_with_catalog[i].corrected_mag_dec;
      N_good++;
@@ -6354,8 +6367,8 @@ int correct_measured_positions_bruteforce( struct detected_star *stars, int N, d
    //
    distance= compute_distance_on_sphere( only_good_starsmatched_with_catalog[i].ra_deg_measured, only_good_starsmatched_with_catalog[i].dec_deg_measured, target_ra, target_dec );
    if ( distance < best_search_radius ) {
-    if ( distance == 0.0 )
-     continue; //
+    if ( only_good_starsmatched_with_catalog[i].x_pix == target_x_pix && only_good_starsmatched_with_catalog[i].y_pix == target_y_pix )
+     continue; // the target star itself
     // Wrap-normalized, like the first scan above: a raw difference across
     // the RA=0/360 seam contributes ~+-360 deg to the correction MEAN and
     // wrecks the corrected positions of every target near the seam (found

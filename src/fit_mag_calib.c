@@ -309,7 +309,21 @@ int main( int argc, char **argv ) {
   operation_mode= 2;
   fit_function= 4;
   poly_coeff[7]= poly_coeff[6]= poly_coeff[5]= poly_coeff[4]= poly_coeff[3]= poly_coeff[2]= poly_coeff[1]= poly_coeff[0]= 0.0;
-  fit_photocurve( insmag, catmag, insmagerr, n_stars, poly_coeff, &fit_function, NULL );
+  if ( 0 != fit_photocurve( insmag, catmag, insmagerr, n_stars, poly_coeff, &fit_function, NULL ) ) {
+   // Too few stars for the four parameters: report the failure instead of all-zero coefficients
+   fprintf( stderr, "ERROR: cannot fit the photocurve to %d calibration stars (need at least %d)\n", n_stars, MIN_NUMBER_OF_POINTS_FOR_PHOTOCURVE_FIT );
+   free( computed_x );
+   free( computed_y );
+   free( catmag );
+   free( fcatmag );
+   free( w );
+   free( zp_sorted );
+   free( insmagerr );
+   free( finsmag );
+   free( insmag );
+   free( finsmagerr );
+   return 1;
+  }
  }
 
  // Produce PNG plot for non-interactive modes

@@ -1,5 +1,6 @@
 #include <stdlib.h>
 #include <stdio.h>
+#include <math.h> // for isnan() and isinf()
 #include <gsl/gsl_fit.h> // for the fallback option gsl_fit_linear()
 #include <gsl/gsl_multifit.h>
 #include <gsl/gsl_errno.h> // for gsl_strerror(s)
@@ -16,6 +17,13 @@ int wpolyfit( double *datax, double *datay, double *dataerr, int n, double *poly
  gsl_multifit_linear_workspace *work;
 
  gsl_set_error_handler_off();
+
+ // With fewer points than parameters GSL returns success with meaningless
+ // coefficients (all zeros for one point, zeros or inf/nan for two)
+ if ( n < 3 ) {
+  fprintf( stderr, "ERROR in wpolyfit(): %d points are too few to fit the 3 parameters of a parabola\n", n );
+  return 1;
+ }
 
  X= gsl_matrix_alloc( n, 3 );
  y= gsl_vector_alloc( n );
@@ -85,6 +93,13 @@ int wlinearfit( double *datax, double *datay, double *dataerr, int n, double *po
  gsl_multifit_linear_workspace *work;
 
  gsl_set_error_handler_off();
+
+ // With fewer points than parameters GSL returns success with meaningless
+ // coefficients (inf for one point); refuse before touching poly_coeff[]
+ if ( n < 2 ) {
+  fprintf( stderr, "ERROR in wlinearfit(): %d points are too few to fit the 2 parameters of a line\n", n );
+  return 1;
+ }
 
  // reset poly_coeff[]
  poly_coeff[0]= poly_coeff[1]= poly_coeff[2]= poly_coeff[3]= 0.0;
@@ -310,4 +325,17 @@ int robustzeropointfit( double *datax, double *datay, double *dataerr, int n, do
  poly_coeff[0]= median_mag_diff;
  fprintf( stderr, "Final zero-point offset %.4lf +/-%.4lf mag (sigma= %.4lf mag)\n", median_mag_diff, weighted_sigma / sqrt( (double)n ), weighted_sigma );
  return 0;
+}
+
+// A fit may report success with coefficients that are not finite (a
+// degenerate set of points); vast.c drops an image whose magnitude
+// calibration coefficients fail this test (ERROR05).
+int fit_coefficients_are_finite( const double *values, int n ) {
+ int i;
+ for ( i= 0; i < n; i++ ) {
+  if ( 0 != isnan( values[i] ) || 0 != isinf( values[i] ) ) {
+   return 0;
+  }
+ }
+ return 1;
 }

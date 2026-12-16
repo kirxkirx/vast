@@ -15,7 +15,7 @@
 
 #define VSX_FILE "lib/catalogs/vsx.dat"
 #define ASASSNV_FILE "lib/catalogs/asassnv.csv"
-#define INDEX_VERSION 0x56415302
+#define INDEX_VERSION 0x56415303 // 03: VSX coordinates of records with 8-digit OIDs
 #define DEC_BANDS 1800
 #define BAND_MARGIN 0.01 // 36 arcsec, comfortably wider than either search
 #define ANY_RA 65535
@@ -78,15 +78,18 @@ static int catalog_band_number( double dec ) {
  return MAX( 0, MIN( DEC_BANDS - 1, band ) );
 }
 
-// Index the same nine-byte fields as search_vsx(). A short record could
-// inherit column values from the preceding fgets buffer, so decline to
-// index the whole file if records are incomplete.
+// Index the same nine-byte fields as search_vsx(), at the same shifted
+// columns for a record with an 8-digit OID (vsx_record_column_shift()).
+// A short record could inherit column values from the preceding fgets
+// buffer, so decline to index the whole file if records are incomplete.
 static int vsx_index_position( const char *row, double *ra, double *dec ) {
  char field[10];
- memcpy( field, row + 41, 9 );
+ int shift;
+ shift= vsx_record_column_shift( row );
+ memcpy( field, row + 41 + shift, 9 );
  field[9]= '\0';
  *ra= atof( field );
- memcpy( field, row + 51, 9 );
+ memcpy( field, row + 51 + shift, 9 );
  *dec= atof( field );
  return 1;
 }

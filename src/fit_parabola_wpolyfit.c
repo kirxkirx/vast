@@ -33,7 +33,14 @@ int main() {
  while ( 3 == fscanf( stdin, "%lf %lf %lf", &datax[n], &datay[n], &dataerr[n] ) )
   n++;
 
- wpolyfit( datax, datay, dataerr, n, poly_coeff, NULL );
+ if ( 0 != wpolyfit( datax, datay, dataerr, n, poly_coeff, NULL ) ) {
+  // poly_coeff[] was not set (fewer than 3 points or a failed fit)
+  fprintf( stderr, "ERROR: cannot fit a parabola to %d points\n", n );
+  free( datax );
+  free( datay );
+  free( dataerr );
+  return 1;
+ }
 
  fprintf( stdout, "%lf %lf %lf\n", poly_coeff[2], poly_coeff[1], poly_coeff[0] );
 

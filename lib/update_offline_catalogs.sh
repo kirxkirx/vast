@@ -157,7 +157,13 @@ get_catalog_minimum_expected_size_in_bytes() {
 #
 #  astorb.dat, vsx.dat  fixed-width records - every line is exactly the same
 #                       length (267 and 205 characters), so a short final line
-#                       means a cut mid-record. Their whitespace FIELD count is
+#                       means a cut mid-record. Except that the vsx.dat OID
+#                       field is 7 characters wide and an OID of 10000000 or
+#                       more pushes the rest of its record one character to
+#                       the right (556968 of the 10300760 records in Dec
+#                       2026, see vsx_record_column_shift() in
+#                       src/catalogs/check_catalogs_offline.c), so the length
+#                       check discounts that. Their whitespace FIELD count is
 #                       not constant, because object names hold a variable
 #                       number of words ("1 Ceres" against "6331 P-L"), so
 #                       counting fields would reject perfectly good files.
@@ -233,7 +239,15 @@ verify_catalog_structure() {
     return 1
    fi
    ;;
-  *astorb*|*vsx.dat*)
+  *vsx.dat*)
+   # A record whose OID has 8 digits is one character longer (see above), so
+   # leave out the digits of the OID that reach past byte 7 before comparing.
+   if ! tail -n 2 "$VERIFY_CATALOG_FILE" 2>/dev/null | awk '{n=length($0); if (match($0, /^ *[0-9]+ /) && RLENGTH > 8) n-=RLENGTH-8} NR==1{first=n} NR==2{second=n} END{if (NR<2) exit 0; exit !(first==second)}' ;then
+    echo "WARNING: the last line of $VERIFY_CATALOG_FILE is not the same length as the line before it - this is a fixed-width catalog, so it looks cut off in the middle of a record" >&2
+    return 1
+   fi
+   ;;
+  *astorb*)
    if ! tail -n 2 "$VERIFY_CATALOG_FILE" 2>/dev/null | awk 'NR==1{first=length($0)} NR==2{second=length($0)} END{if (NR<2) exit 0; exit !(first==second)}' ;then
     echo "WARNING: the last line of $VERIFY_CATALOG_FILE is not the same length as the line before it - this is a fixed-width catalog, so it looks cut off in the middle of a record" >&2
     return 1
