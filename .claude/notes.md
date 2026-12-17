@@ -2764,3 +2764,18 @@ The small regressions can be run separately from the full system test. They are 
   status columns for the default (parabola), -t 0 and --photocurve runs, and wpolyfit()/
   wlinearfit() give bit-identical coefficients for n >= 3 and n >= 2.
   util/examples/test_photocurve_few_stars.sh covers all three fits and the finite-value test.
+
+## TOCP list emptied by an http->https redirect (Ubuntu CI, 2026-12-17)
+- From 2026-12-17 www.cbat.eps.harvard.edu answers plain http with a 301 to https.
+  lib/tocp_transients_list.sh ran curl without -L, got the 257-byte redirect page with exit
+  code 0, and printed an empty list, so no candidate got its TOCP name: NMWNCASAUG310110_TOCPID,
+  NMWNVUL24ST0110b, TICATESSFINDNVUL240110 and the V615 Vul selenium check all failed. The
+  first failing run was the cfitsio update (22619480), which only happened to land on that
+  day - none of these assertions involve image processing.
+- Spot it in the job log: the factory's 'ls -lh tocp_transients_list.txt' line shows size 0
+  (192K when healthy). Compare the sizes of the downloaded lists between a passing and a
+  failing run before bisecting a failure that only concerns object names.
+- Fix: curl -L (as lib/my_vizquery.sh, 2026-11-09), and the script now exits 1 when the page
+  yields no entries. Before, an empty list exited 0, so the factory's fallback
+  (|| cp ../tocp_transients_list.txt ...) never ran and the empty list overwrote the cached
+  good copy in ../.
