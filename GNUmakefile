@@ -117,7 +117,8 @@ cfitsio: zlib shell_commands_record_compiler_version
 	lib/compile_cfitsio.sh
 gsl: shell_commands_record_compiler_version
 	lib/compile_gsl.sh
-sextractor: shell_commands_record_compiler_version
+# cfitsio: SExtractor 2.28 and later are linked with the bundled CFITSIO
+sextractor: cfitsio shell_commands_record_compiler_version
 	lib/compile_sextractor.sh
 wcstools: shell_commands_record_compiler_version
 	lib/compile_wcstools.sh
