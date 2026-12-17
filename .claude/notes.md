@@ -98,9 +98,28 @@ Update this file as you learn new things.
     step failed although lib/libz.a had just been built. After the rework `ldd` shows no libz
     for the CFITSIO-based programs; the PGPLOT programs (lc, pgfv, find_candidates, ...) still
     list libz.so, but only as a dependency of the system libpng their PNG driver uses.
-    The bundled zlib 1.3.2 is the unmodified upstream release tarball; zlib 1.4 (2026-11-04, a
-    security release) builds as a drop-in with the VaST scripts under gcc 4.1.2 and on Alpine
-    (trial only, not imported).
+  - Bundled zlib update (2026-12-17: 1.3.2 -> 1.4, a security release of 2026-11-04).
+    src/zlib-X.Y is the upstream release tarball
+    https://github.com/madler/zlib/releases/download/vX.Y/zlib-X.Y.tar.gz (its SHA-256 is on
+    https://zlib.net/) with no local changes, minus the two PDF manuals (doc/crc-doc.1.0.pdf,
+    zlib.3.pdf: `make` deletes every PDF under src/, so tracking them only produced permanent
+    ' D' lines in git status) and two empty test/ directories git cannot track. To update:
+    unpack as src/zlib-NEW, delete the two PDFs, `git rm -r` the old tree, change ZLIB_SOURCE
+    in lib/compile_zlib.sh; nothing else names the version (the for-loop check exception for
+    examples/enough.c uses `src/zlib-*`). Since the rework above VaST depends on this copy
+    alone, so it has to be kept current. Checks made for 1.4: `make cfitsio` and the CFITSIO
+    unit tests linked with the bundled zlib under gcc 4.1.2 (CentOS 5) and on Alpine, full
+    `make` on tau and on the no-zlib Alpine image, the build leaves the tracked files of
+    src/zlib-1.4 unmodified, and builds with 1.3.2 and 1.4 give identical results on real
+    images including gzip-compressed FITS files. The security fixes of 1.4 are mostly in parts
+    CFITSIO does not call (the gz* file functions, inflateGetDictionary, inflateSync,
+    inflatePrime, deflatePrime, inflateBack, minizip); CFITSIO uses only inflateInit2 /
+    inflate / inflateEnd and deflateInit2 / deflate / deflateEnd.
+  - The bundled CFITSIO tree cannot pass its own `make check` completely as it is: the
+    `run-testprog` test compares with testprog.out, which is not in the VaST repository (the
+    .gitignore that comes with CFITSIO excludes *.out). Copy testprog.out from the upstream
+    tree to run it. To run the CFITSIO tests against the bundled zlib, configure with
+    CPPFLAGS=-I$PWD/lib/include LDFLAGS=-L$PWD/lib after `make cfitsio`.
   - Behaviour changes in 4.7.0/4.8.0 (both are security releases; 4.8.0 fixes CVE-2026-111124,
     CVE-2026-111125 and CVE-2026-115504). (1) The extended file name syntax `infile(outfile)`
     (copy the input to an output file while opening) now refuses input paths under /etc/ and
