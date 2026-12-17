@@ -1,0 +1,242 @@
+name: CentOS 5 (gcc 4.1.2) build and test
+
+# VaST should compile with gcc 4.1 and mostly work on Scientific Linux 5.6 (see
+# .claude/CLAUDE.md). This workflow uses the closest stand-in that runs on GitHub:
+# CentOS 5.11 from the frozen quay.io/pypa/manylinux1_x86_64 image, with the original
+# compilers and libraries of that distribution installed from its archive (gcc, g++ and
+# gfortran 4.1.2, glibc 2.5, bash 3.2, make 3.81, gawk 3.1.5, coreutils 5.97).
+#
+# On every push to a branch: build VaST with these tools only and run a few quick
+# offline tests. Weekly and on request (workflow_dispatch): also the full system test,
+# util/examples/test_vast.sh (5-6 hours).
+#
+# Notes:
+# - The steps run in the CentOS 5 container through 'docker run', not with the job-level
+#   'container:' key: the JavaScript actions (checkout, cache, upload-artifact) need a newer
+#   glibc than 2.5, and git/curl of CentOS 5 cannot talk to GitHub (no TLS 1.2). The
+#   checkout and the test data cache are handled on the Ubuntu runner and mounted into the
+#   container at the same paths.
+# - glibc 2.5 needs the kernel's vsyscall page (vsyscall=xonly, the default of current
+#   Ubuntu kernels, works; with vsyscall=none every program in the container crashes at
+#   once, which the "Show the tool versions" step would report).
+# - The manylinux1 image also carries newer tools for building Python wheels: a devtoolset
+#   gcc 4.8, autotools, git and curl in /usr/local/bin, and LD_LIBRARY_PATH/PKG_CONFIG_PATH
+#   pointing to their libraries. /opt/vast_ci/legacy-env runs a command without any of them
+#   (the build and the quick tests). /opt/vast_ci/test-env, used for the system test, adds
+#   /opt/vast_ci/bin in front of the CentOS 5 PATH: a curl that can talk TLS 1.2 (curl
+#   7.15.5 of CentOS 5 cannot reach any HTTPS service any more) and python3 (3.9 without
+#   extra modules: the tests that need astropy and the like report NOT_PERFORMED), both
+#   from the manylinux1 image. On a real CentOS 5 / Scientific Linux 5 system the
+#   network-dependent parts of VaST would need a newer curl as well.
+
+on:
+  push:
+    branches: [ '**' ]
+  schedule:
+    - cron: '17 8 * * 0'   # weekly, Sundays 08:17 UTC (the Alpine test starts at 02:00)
+  workflow_dispatch:
+    inputs:
+      system_test:
+        description: 'Also run the full VaST system test (util/examples/test_vast.sh, 5-6 hours)'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  # CentOS 5.11; the image is no longer updated, the digest pins the copy this was tested with
+  CENTOS5_BASE_IMAGE: quay.io/pypa/manylinux1_x86_64@sha256:506d34897aa3e6f41297bb05e721f92b6cebd23966b5c3a36b015ec7ba5c764d
+
+jobs:
+  centos5:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      RUN_SYSTEM_TEST: ${{ (github.event_name == 'schedule' && github.repository == 'kirxkirx/vast') || (github.event_name == 'workflow_dispatch' && inputs.system_test) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build the CentOS 5 image
+        run: |
+          # No build context: the Dockerfile comes from standard input. yum fetches the
+          # packages from the CentOS archive (vault.centos.org), so retry a few times.
+          for ATTEMPT in 1 2 3 ;do
+            docker build -t vast-centos5:ci --build-arg BASE_IMAGE="$CENTOS5_BASE_IMAGE" - <<'DOCKERFILE' && exit 0
+          ARG BASE_IMAGE
+          FROM ${BASE_IMAGE}
+          RUN yum install -y gcc gcc-c++ gcc-gfortran zlib-devel libX11-devel libpng-devel \
+                bc file which ghostscript iputils && yum clean all
+          RUN mkdir -p /opt/vast_ci/bin && \
+              printf '%s\n' '#!/bin/sh' 'unset LD_LIBRARY_PATH PKG_CONFIG_PATH' \
+                'PATH=/usr/sbin:/usr/bin:/sbin:/bin' 'export PATH' 'exec "$@"' > /opt/vast_ci/legacy-env && \
+              printf '%s\n' '#!/bin/sh' 'unset LD_LIBRARY_PATH PKG_CONFIG_PATH' \
+                'PATH=/opt/vast_ci/bin:/usr/sbin:/usr/bin:/sbin:/bin' 'export PATH' 'exec "$@"' > /opt/vast_ci/test-env && \
+              printf '%s\n' '#!/bin/sh' 'LD_LIBRARY_PATH=/usr/local/lib64:/usr/local/lib' 'export LD_LIBRARY_PATH' \
+                'exec /opt/python/cp39-cp39/bin/python3 "$@"' > /opt/vast_ci/bin/python3 && \
+              ln -s /usr/local/bin/curl /opt/vast_ci/bin/curl && \
+              chmod 755 /opt/vast_ci/legacy-env /opt/vast_ci/test-env /opt/vast_ci/bin/python3
+          DOCKERFILE
+            echo "docker build failed (attempt $ATTEMPT), retrying in 60 s"
+            sleep 60
+          done
+          exit 1
+
+      - name: Show the tool versions
+        run: |
+          docker run --rm vast-centos5:ci /opt/vast_ci/legacy-env bash -c '
+            set -e -o pipefail
+            cat /etc/redhat-release
+            gcc --version | sed -n 1p
+            gfortran --version | sed -n 1p
+            ldd --version | sed -n 1p
+            bash --version | sed -n 1p
+            make --version | sed -n 1p
+            awk --version | sed -n 1p
+            # curl 7.15.5 exits with status 2 after printing its version
+            CURL_VERSION=$(curl --version 2>&1) || [ $? -eq 2 ]
+            echo "$CURL_VERSION" | sed -n 1p'
+
+      - name: make VaST (gcc 4.1.2)
+        run: |
+          WORK_PARENT=$(dirname "$GITHUB_WORKSPACE")
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$WORK_PARENT:$WORK_PARENT" -w "$GITHUB_WORKSPACE" \
+            vast-centos5:ci /opt/vast_ci/legacy-env make
+
+      - name: Check that the current SExtractor version was built
+        run: |
+          # lib/compile_sextractor.sh falls back to sextractor-2.19.5 when the current version
+          # cannot be built; on this system that would be a regression. The current version
+          # is the first source tree the script tries.
+          EXPECTED=$(grep '^LIBRARY_SOURCES=' lib/compile_sextractor.sh | sed 's|^LIBRARY_SOURCES="\$VAST_DIR/src/sextractor-\([0-9][0-9.]*\).*|\1|')
+          case "$EXPECTED" in
+            [0-9]*) ;;
+            *) echo "ERROR: cannot find the SExtractor version in lib/compile_sextractor.sh" ; exit 1 ;;
+          esac
+          WORK_PARENT=$(dirname "$GITHUB_WORKSPACE")
+          if ! FOUND=$(docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+                 -v "$WORK_PARENT:$WORK_PARENT" -w "$GITHUB_WORKSPACE" \
+                 vast-centos5:ci /opt/vast_ci/legacy-env lib/bin/sex -v 2>&1) ;then
+            echo "$FOUND"
+            echo "ERROR: lib/bin/sex does not run"
+            exit 1
+          fi
+          echo "$FOUND"
+          case "$FOUND" in
+            *"version $EXPECTED "*) echo "OK: SExtractor $EXPECTED" ;;
+            *) echo "ERROR: expected SExtractor $EXPECTED, see the make step" ; exit 1 ;;
+          esac
+
+      - name: Check that the binaries use the CentOS 5 libraries
+        run: |
+          # nothing may come from the newer libraries of the manylinux1 image
+          WORK_PARENT=$(dirname "$GITHUB_WORKSPACE")
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$WORK_PARENT:$WORK_PARENT" -w "$GITHUB_WORKSPACE" \
+            vast-centos5:ci /opt/vast_ci/legacy-env bash -c '
+              set -e -o pipefail
+              BAD=0
+              for BINARY in vast lc pgfv find_candidates lib/bin/sex util/solve_plate_with_UCAC5 ;do
+                LIBRARIES=$(ldd "$BINARY")
+                echo "$BINARY: $(echo "$LIBRARIES" | awk "{print \$1}" | tr "\n" " ")"
+                if echo "$LIBRARIES" | grep -E "not found|/usr/local/|/opt/" ;then
+                  BAD=1
+                fi
+              done
+              [ $BAD -eq 0 ]'
+
+      - name: Quick offline tests
+        run: |
+          WORK_PARENT=$(dirname "$GITHUB_WORKSPACE")
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$WORK_PARENT:$WORK_PARENT" -w "$GITHUB_WORKSPACE" \
+            vast-centos5:ci /opt/vast_ci/legacy-env bash -c '
+              FAILED=""
+              for TEST_SCRIPT in test_local_star_catalog test_sextractor_catalog_tail test_catalog_index \
+                                 test_image_header_guesses test_photocurve_few_stars ;do
+                echo "##### $TEST_SCRIPT"
+                if ! util/examples/$TEST_SCRIPT.sh ;then
+                  FAILED="$FAILED $TEST_SCRIPT"
+                fi
+              done
+              if [ -n "$FAILED" ];then
+                echo "FAILED:$FAILED"
+                exit 1
+              fi'
+
+      # The system test, set up like the one in build_and_test_ubuntu.yml
+      - name: Prepare for the system test
+        if: env.RUN_SYSTEM_TEST == 'true'
+        run: |
+          if [ "$GITHUB_REPOSITORY" = "kirxkirx/vast" ]; then
+            echo "1" > ../THIS_IS_HPCC
+          fi
+          mkdir -p test_artifacts "$RUNNER_TEMP/vast_test_data_cache"
+      # The test data cache of the Ubuntu workflow (same key) is used read-only: a CentOS
+      # run cut short could otherwise save an incomplete cache under the key the Ubuntu
+      # workflow relies on. Files missing from the cache are downloaded by test_vast.sh.
+      - name: Compute the test data cache key
+        id: testdatakey
+        if: env.RUN_SYSTEM_TEST == 'true'
+        run: echo "key=vast-test-data-v1-$(grep -oE 'tau\.kirx\.net/vast_test_data/[^\" ]+' util/examples/test_vast.sh | sort -u | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - name: Restore the test data cache
+        if: env.RUN_SYSTEM_TEST == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/vast_test_data_cache
+          key: ${{ steps.testdatakey.outputs.key }}
+          restore-keys: vast-test-data-v1-
+      - name: Check the system test environment
+        if: env.RUN_SYSTEM_TEST == 'true'
+        run: |
+          df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          WORK_PARENT=$(dirname "$GITHUB_WORKSPACE")
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -v "$WORK_PARENT:$WORK_PARENT" -w "$GITHUB_WORKSPACE" \
+            vast-centos5:ci /opt/vast_ci/test-env bash -c '
+              set -e -o pipefail
+              echo "PATH=$PATH"
+              command -v ping
+              curl --version | sed -n 1p
+              HTTP_CODE=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 60 https://github.com)
+              echo "HTTPS request to github.com: $HTTP_CODE"
+              [ "$HTTP_CODE" = "200" ]
+              python3 -c "import ssl, sys; print(\"python3\", sys.version.split()[0], ssl.OPENSSL_VERSION)"'
+      - name: Run the VaST system test in the CentOS 5 container
+        if: env.RUN_SYSTEM_TEST == 'true'
+        timeout-minutes: 325
+        env:
+          TNS_ID: ${{ secrets.TNS_ID }}
+          TNS_NAME: ${{ secrets.TNS_NAME }}
+        run: |
+          set -o pipefail
+          WORK_PARENT=$(dirname "$GITHUB_WORKSPACE")
+          docker run --rm --name vast-centos5-system-test --user "$(id -u):$(id -g)" -e HOME=/tmp \
+            -e GITHUB_ACTIONS -e GITHUB_REPOSITORY -e TNS_ID -e TNS_NAME \
+            -e VAST_TEST_DATA_CACHE="$RUNNER_TEMP/vast_test_data_cache" \
+            -v "$WORK_PARENT:$WORK_PARENT" \
+            -v "$RUNNER_TEMP/vast_test_data_cache:$RUNNER_TEMP/vast_test_data_cache" \
+            -w "$GITHUB_WORKSPACE" \
+            vast-centos5:ci /opt/vast_ci/test-env util/examples/test_vast.sh 2>&1 | tee test_artifacts/test_vast_full_output.log
+      - name: Collect additional test artifacts
+        if: always() && env.RUN_SYSTEM_TEST == 'true'
+        run: |
+          # if the test step timed out, the container may still be running
+          docker stop -t 30 vast-centos5-system-test > /dev/null 2>&1 || true
+          mkdir -p test_artifacts
+          cp vast_test_incremental_list_of_failed_test_codes.txt test_artifacts/ 2>/dev/null || true
+          cp artificial_star_recovery_terminal_output.txt test_artifacts/ 2>/dev/null || true
+          # Whatever a hanging test left behind: without this a run killed at the
+          # job time limit uploads no evidence at all of what it was stuck on.
+          cp -- *_terminal_output*.tmp test_artifacts/ 2>/dev/null || true
+          cp vast_test_report.txt test_artifacts/ 2>/dev/null || true
+      - name: Upload test artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-artifacts-centos5
+          path: test_artifacts/
+          retention-days: 7
+        if: always() && env.RUN_SYSTEM_TEST == 'true'

@@ -47,6 +47,35 @@ Update this file as you learn new things.
 - Local fixes in bundled WCSTools sources carry a `VaST:` comment and are listed in the header
   of lib/compile_wcstools.sh, so an upgrade can carry them over (2026-12: libwcs/wcsinit.c
   PVi_j loop started at k = MAXPV, one past prj.ppv[2*MAXPV] and projppv[2*MAXPV]; UBSan).
+- CentOS 5 CI (.github/workflows/build_and_test_centos5.yml, added 2026-12-17): gcc 4.1.2 /
+  glibc 2.5 / bash 3.2 / gawk 3.1.5 build on every branch push plus five offline tests, full
+  test_vast.sh weekly (Sun 08:17 UTC) and on workflow_dispatch. Frozen
+  quay.io/pypa/manylinux1_x86_64 image (CentOS 5.11, pinned by digest) with the distribution's
+  own gcc/g++/gfortran/X11/libpng/iputils installed from the CentOS archive, driven by
+  `docker run` from the Ubuntu runner (the JavaScript actions need a newer glibc; CentOS 5
+  git/curl cannot talk TLS 1.2), with the workspace parent mounted at the same path so ../
+  test data and ../THIS_IS_HPCC work. The image also carries newer wheel-building tools
+  (devtoolset gcc 4.8, autotools/curl/git in /usr/local/bin, LD_LIBRARY_PATH and
+  PKG_CONFIG_PATH pointing at them): /opt/vast_ci/legacy-env (build, quick tests) unsets those
+  and uses PATH=/usr/sbin:/usr/bin:/sbin:/bin only; /opt/vast_ci/test-env (system test) puts
+  /opt/vast_ci/bin first, with curl 8.5 (CentOS 5 curl 7.15.5 cannot do TLS 1.2, and its
+  `--version` exits with status 2) and a python3 3.9 wrapper (needs /usr/local/lib for
+  libcrypt.so.2; no astropy, those tests report NOT_PERFORMED; test_vast.sh also tolerates
+  missing VARTOOLS/PSFEx and puts the bundled WCSTools of lib/bin in PATH). The shared test
+  data cache of the Ubuntu job is restored read-only (an aborted CentOS run must not save a
+  partial cache under the immutable key). The SExtractor check requires the version of the
+  first tree in LIBRARY_SOURCES of lib/compile_sextractor.sh, and an ldd step fails if a
+  binary loads anything from /usr/local or /opt (the image's newer libraries). The
+  system-test step has a
+  325 min limit inside the 360 min job; a successful Alpine run took 319 min, so watch the
+  first CentOS runs for time-outs. Locally (tau) all steps except the system test itself were
+  run in a runner-like layout and passed. CentOS 5 coreutils have no `timeout` (VaST ships
+  lib/timeout). The first CentOS 5 build found that local_star_catalog.c and
+  solve_plate_with_UCAC5.c used isfinite() without the `#ifndef isfinite / #define
+  isfinite(x) finite(x)` fallback of pgfv.c - gcc 4.1 (gnu89, glibc 2.5) has no isfinite and
+  the link fails; new C code that uses isfinite() needs the same three lines.
+  util/examples/test_transient_altaz.sh run on its own calls python3 without checking for it
+  (test_vast.sh checks before calling it).
 - lib/set_good_march.sh decides about -march=native by compiling src/photocurve.c, which needs
   the GSL headers in lib/include AND src/vast_max_measurements_in_ram.h; that header is made by
   the set_vast_limits target, late in the build. So in a fresh tree the test fails: the first
