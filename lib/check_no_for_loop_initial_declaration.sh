@@ -11,12 +11,14 @@
 FOR_LOOP_DECLARATION_REGEX='for[[:space:]]*\([[:space:]]*(int|size_t)[[:space:]*]'
 
 # Known exceptions: bundled third-party files that are NOT compiled as part of VaST
-# (cfitsio builds its iter_* utilities only when configured with BUILD_ITER, and the
-# zlib examples are never built). The version number of the bundled library is
-# matched with '*' so that an upgrade of the library does not break this check.
+# (cfitsio builds its iter_* utilities only when configured with BUILD_ITER, its
+# tests/test_*.c unit tests (added in cfitsio 4.7.0) are automake check_PROGRAMS that
+# only 'make check' builds, and the zlib examples are never built). The version number
+# of the bundled library is matched with '*' so that an upgrade of the library does
+# not break this check.
 function is_allowed_exception {
  case "$1" in
-  ./src/cfitsio-*/utilities/iter_image.c|./src/cfitsio-*/utilities/iter_var.c|./src/zlib-*/examples/enough.c)
+  ./src/cfitsio-*/utilities/iter_image.c|./src/cfitsio-*/utilities/iter_var.c|./src/cfitsio-*/tests/test_*.c|./src/zlib-*/examples/enough.c)
    return 0
    ;;
  esac

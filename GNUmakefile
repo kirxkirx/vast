@@ -36,8 +36,13 @@ GOOD_MARCH_OPTIONS := $(shell lib/set_good_march.sh)
 USE_SINCOS_OPITION := $(shell lib/check_sincos.sh)
 USE_BUILTIN_FUNCTIONS := $(shell lib/check_builtin_functions.sh)
 
-# Check which zlib library to use
-ZLIB_LIB := $(shell lib/check_zlib.sh 2>/dev/null || echo "")
+# Check which zlib library to use.
+# This has to be '=' and not ':=': with ':=' the check runs when make starts, which is
+# before the 'zlib' target builds the bundled lib/libz.a, so a first build in a fresh
+# source tree linked everything with the system zlib (-lz) or, where the system has no
+# zlib development files, with no zlib at all. With '=' the check runs each time a
+# command using $(CFITSIO_LIB) is about to be executed.
+ZLIB_LIB = $(shell lib/check_zlib.sh 2>/dev/null || echo "")
 
 CFITSIO_LIB = lib/libcfitsio.a $(ZLIB_LIB)
 GSL_LIB = lib/lib/libgsl.a lib/lib/libgslcblas.a

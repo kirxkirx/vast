@@ -21,8 +21,13 @@ export MFLAGS=""
 
 VAST_DIR=$PWD
 TARGET_DIR=$VAST_DIR/lib
-#LIBRARY_SOURCE=$VAST_DIR/src/cfitsio-4.6.3
-LIBRARY_SOURCE=$VAST_DIR/src/cfitsio-4.6.4
+# When upgrading CFITSIO, carry over the source fixes marked 'VaST:'
+# (grep -rn 'VaST:' src/cfitsio-*) unless the new release has them:
+# imcompress.c - CFITSIO 4.8.0 cannot compress a floating-point image with the default
+#  dithering seed ('invalid ZDITHER0 value in file'): the seed range check in
+#  imcomp_get_compressed_image_par() is moved to imcomp_decompress_tile()
+#LIBRARY_SOURCE=$VAST_DIR/src/cfitsio-4.6.4
+LIBRARY_SOURCE=$VAST_DIR/src/cfitsio-4.8.0
 FITSVERIFY_SOURCE=$LIBRARY_SOURCE/utilities/
 
 echo " "
@@ -60,9 +65,19 @@ echo -e "\033[01;34mTesting zlib availability\033[00m"
 ZLIB_LIBS=$(lib/check_zlib.sh)
 ZLIB_TEST_RESULT=$?
 
+# The bundled lib/libz.a goes with its own header files (lib/include/zlib.h): for it
+# lib/check_zlib.sh --cflags prints the -I option pointing to them. It prints nothing when
+# the system zlib had to be selected because the bundled one could not be built.
+ZLIB_CFLAGS=""
 if [ $ZLIB_TEST_RESULT -eq 0 ]; then
  echo "Found working zlib: $ZLIB_LIBS"
  CFITSIO_ZLIB_CONFIG=""  # Enable zlib support (default)
+ ZLIB_CFLAGS=$(lib/check_zlib.sh --cflags)
+ if [ -n "$ZLIB_CFLAGS" ];then
+  echo "Using the header files of the bundled zlib: $ZLIB_CFLAGS"
+ else
+  echo "Using the system zlib.h"
+ fi
 else
  echo "No working zlib found, disabling zlib support in CFITSIO"
  ZLIB_LIBS=""
@@ -81,7 +96,14 @@ COMPILATION_ERROR=0
 # Compile the library with optimization flags
 cd $LIBRARY_SOURCE || exit 1
 make clean
-CFLAGS="$OPTIMIZATION_CFLAGS" ./configure --prefix="$TARGET_DIR" --disable-curl --disable-shared --enable-static $CFITSIO_ZLIB_CONFIG
+if [ -n "$ZLIB_CFLAGS" ];then
+ # The CFITSIO configure script looks for the zlib library with -lz and the CFITSIO sources
+ # include zlib.h: point both to the bundled zlib, otherwise they pick up the system one
+ # (or fail on a system that has no zlib development package)
+ CFLAGS="$OPTIMIZATION_CFLAGS" CPPFLAGS="$CPPFLAGS $ZLIB_CFLAGS" LDFLAGS="$LDFLAGS -L$TARGET_DIR" ./configure --prefix="$TARGET_DIR" --disable-curl --disable-shared --enable-static $CFITSIO_ZLIB_CONFIG
+else
+ CFLAGS="$OPTIMIZATION_CFLAGS" ./configure --prefix="$TARGET_DIR" --disable-curl --disable-shared --enable-static $CFITSIO_ZLIB_CONFIG
+fi
 if [ $? -ne 0 ];then
  COMPILATION_ERROR=1
 fi
@@ -133,7 +155,7 @@ if [ $ZLIB_TEST_RESULT -eq 0 ];then
  # Compile funpack.c
  echo "Compiling funpack..."
  if [ $COMPILATION_ERROR -eq 0 ];then
-  $C_COMPILER $OPTIMIZATION_CFLAGS -c -o fpackutil.o utilities/fpackutil.c -I$LIBRARY_SOURCE
+  $C_COMPILER $OPTIMIZATION_CFLAGS -c -o fpackutil.o utilities/fpackutil.c -I$LIBRARY_SOURCE $ZLIB_CFLAGS
   if [ $? -ne 0 ];then
    echo "ERROR compiling fpackutil.o" 1>&2
    COMPILATION_ERROR=1
@@ -153,7 +175,7 @@ if [ $ZLIB_TEST_RESULT -eq 0 ];then
  # Compile fpack.c
  echo "Compiling fpack..."
  if [ $COMPILATION_ERROR -eq 0 ];then
-  $C_COMPILER $OPTIMIZATION_CFLAGS -c -o fpackutil.o utilities/fpackutil.c -I$LIBRARY_SOURCE
+  $C_COMPILER $OPTIMIZATION_CFLAGS -c -o fpackutil.o utilities/fpackutil.c -I$LIBRARY_SOURCE $ZLIB_CFLAGS
   if [ $? -ne 0 ];then
    echo "ERROR compiling fpackutil.o" 1>&2
    COMPILATION_ERROR=1

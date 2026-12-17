@@ -47,6 +47,93 @@ Update this file as you learn new things.
 - Local fixes in bundled WCSTools sources carry a `VaST:` comment and are listed in the header
   of lib/compile_wcstools.sh, so an upgrade can carry them over (2026-12: libwcs/wcsinit.c
   PVi_j loop started at k = MAXPV, one past prj.ppv[2*MAXPV] and projppv[2*MAXPV]; UBSan).
+- Bundled CFITSIO (2026-12-16: 4.6.4 -> 4.8.0). src/cfitsio-X.Y.Z is the GitHub tag archive
+  https://github.com/HEASARC/cfitsio/archive/refs/tags/cfitsio-X.Y.Z.tar.gz unpacked as is, no
+  local changes (a new release shows up on GitHub before the HEASARC FTP tarball does; that
+  tarball is the same tree plus four PDF manuals in docs/, no longer imported because `make`
+  deletes them anyway). The tree's own .gitignore keeps the *.out reference files and all
+  configure/make products out of git. To update: unpack as src/cfitsio-NEW, `git rm -r` the old
+  tree, change LIBRARY_SOURCE in lib/compile_cfitsio.sh. Nothing else names the version.
+  - cfitsio's configure (autoconf 2.73) adds -std=gnu99 by itself when the compiler needs it
+    (gcc 4.1.2 does), so the library proper is compiled as C99 even on the reference system.
+    lib/compile_cfitsio.sh however compiles utilities/*.c (fitscopy, fpack, funpack,
+    fitsverify, testprog) with the compiler default, gnu89 on gcc 4.1: C99-only code there
+    would break the legacy build. 4.7.0 added tests/test_*.c unit tests full of `for (int`
+    loops; they are automake check_PROGRAMS (only `make check` builds them), hence the path
+    exception in lib/check_no_for_loop_initial_declaration.sh.
+  - How to check an update on legacy systems without a legacy machine (docker works for kirx on
+    tau; the images below were left there): `vast-el5-gcc41:local` = quay.io/pypa/manylinux1_x86_64
+    (CentOS 5.11, glibc 2.5, bash 3.2, make 3.81) plus `yum install gcc gcc-gfortran zlib-devel`,
+    which gives gcc 4.1.2 in /usr/bin - run with PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:
+    /usr/bin:/sbin:/bin, the image default puts a devtoolset gcc 4.8 first. `vast-alpine-min:local`
+    = alpine + bash gcc g++ gfortran make musl-dev libx11-dev libpng-dev. `vast-clang-bmake:local`
+    = alpine + clang bmake (clang with GNU make resembles the macOS toolchain, clang with BSD
+    make the FreeBSD one; the libc is still musl). `vast-alpine-nozlib:local` = alpine + bash gcc
+    g++ gfortran make musl-dev libx11-dev git curl bc, that is a host with NO zlib development
+    files (no zlib.h, no linkable libz) and no libpng headers; a full VaST `make` works there. Export the staged tree with
+    `git checkout-index -a --prefix=DIR/`, mount it and run `make cfitsio` with
+    `--user $(id -u):$(id -g) -e HOME=/tmp`. Upstream's own suite: configure with the flags of
+    lib/compile_cfitsio.sh, then `make check` (55 tests; 4.8.0: all pass with gcc 16 on tau
+    and with gcc 15 on Alpine; under gcc 4.1.2 tests/test_getcole segfaults, which is a bug of
+    that test - it reads 9 pixels into `float result[4]` - not of the library; upstream PR #176
+    "Fix memory-safety defects in the unit test suite", open since 2026-08, fixes it).
+  - Bundled zlib (reworked 2026-12-16). Rule: the bundled zlib is used whenever
+    lib/compile_zlib.sh managed to build it, library and header files together; the system zlib
+    (-lz with the system zlib.h) is only the fallback when the bundled build fails; the library
+    of one is never combined with the header files of the other. How it is wired:
+    lib/compile_zlib.sh copies libz.a to lib/ and zlib.h + zconf.h (as configured, before its
+    'make distclean') to lib/include/ (the GSL include root, already in .gitignore);
+    lib/check_zlib.sh prints the link flags (path to lib/libz.a or -lz) and with `--cflags` the
+    include option (-I.../lib/include, or nothing for the system zlib); lib/compile_cfitsio.sh
+    passes that option as CPPFLAGS and -L.../lib as LDFLAGS to the CFITSIO configure script
+    (which looks for zlib with -lz) and to the fpackutil.c compile lines; GNUmakefile defines
+    ZLIB_LIB with '=' so the check runs when a command is executed. What was wrong before, all
+    of it invisible on hosts with a zlib development package: (1) ZLIB_LIB was ':=' and so
+    evaluated when make starts, before the 'zlib' target builds lib/libz.a - a first build in
+    a fresh tree (every CI run, every new installation) linked all GNUmakefile-built programs
+    with the SYSTEM libz.so, only a rebuild over an existing lib/libz.a used the bundled one;
+    (2) CFITSIO was always compiled against the system zlib.h and its configure test linked
+    the system libz, whatever was linked in the end; (3) lib/check_zlib.sh tested lib/libz.a
+    with `#include <zlib.h>` from the system, so without a zlib development package the zlib
+    step failed although lib/libz.a had just been built. After the rework `ldd` shows no libz
+    for the CFITSIO-based programs; the PGPLOT programs (lc, pgfv, find_candidates, ...) still
+    list libz.so, but only as a dependency of the system libpng their PNG driver uses.
+    The bundled zlib 1.3.2 is the unmodified upstream release tarball; zlib 1.4 (2026-11-04, a
+    security release) builds as a drop-in with the VaST scripts under gcc 4.1.2 and on Alpine
+    (trial only, not imported).
+  - Behaviour changes in 4.7.0/4.8.0 (both are security releases; 4.8.0 fixes CVE-2026-111124,
+    CVE-2026-111125 and CVE-2026-115504). (1) The extended file name syntax `infile(outfile)`
+    (copy the input to an output file while opening) now refuses input paths under /etc/ and
+    /var/ and inputs that do not start with SIMPLE, unless CFITSIO_DISABLE_COPY_RESTRICT=1 is
+    set. VaST never builds such names, and `(...)` counts as an output file only when the `)`
+    is followed by the end of the name or by `[`, so `img(1).fits` is still a plain file name.
+    Production lives in /var/www/vast: never start using the outfile syntax. (2) REGRESSION in
+    4.8.0, not in 4.7.0: lossy compression of floating-point images with the default dithering
+    seed fails - `util/fpack float_image.fits` stops with "FITSIO status = 414 ... invalid
+    ZDITHER0 value in file" (imcompress.c imcomp_get_compressed_image_par() now rejects
+    ZDITHER0 < 1, but imcomp_init_table() itself writes 0 or -1 there until the first tile is
+    compressed). Not affected: 16-bit integer images (everything VaST itself compresses: the
+    transient factory archive copies and the two test_vast.sh sections), funpack / reading of
+    existing float .fz files, lossless `fpack -g -q 0`, and an explicit seed `fpack -q777 4`.
+    Affected: plain fpack (and fits_img_compress with the default seed) on BITPIX -32/-64
+    images, e.g. TICA TESS frames. FIXED in the bundled tree 2026-12-16 by a two-hunk change
+    in imcompress.c marked `VaST:` and listed in the header of lib/compile_cfitsio.sh (accept
+    the placeholder when the header is parsed, reject a seed outside 1..10000 in
+    imcomp_decompress_tile() right before the unquantize_*() calls; fpack output for fixed
+    and checksum seeds is identical to 4.6.4, crafted files with a bad seed are still
+    rejected). Drop the local change once a CFITSIO release has its own fix: nothing was
+    reported or proposed upstream as of 2026-12-16, the same change with regression tests
+    for tests/test_imcompress.c (which had no floating-point compression test at all) is
+    prepared as a pull request against the upstream `develop` branch. (3) fitsverify prints the library version
+    as "CFITSIO V4.8.0" (was "V4.060"); fits_hdecompress()/fits_hdecompress64() got a
+    `long insize` argument; the stream_*() driver functions are now fits_stream_*().
+  - Validation used for this update, worth repeating: full `make` of the exported staged tree;
+    old and new builds run side by side over 335 images from all test data directories
+    (listhead, fitsverify, get_image_date, get_image_dimentions, imstat_vast,
+    is_fits_image_blank, try_to_guess_image_fov, fitscopy whole and section, funpack, fpack
+    round trips). Compare FITS outputs without the CHECKSUM/DATASUM cards: their comments
+    carry the time of the run, so plain md5 sums of fpack/funpack output differ between two
+    runs of the same binary.
 
 ## Shell Scripts
 
@@ -181,7 +268,8 @@ Checking:
   prints every finding. Until 2026-09-24 it always exited 0 (its failure flag was set inside a
   `find | while` subshell). Known exceptions, allowed by path in is_allowed_exception(), are
   bundled third-party files VaST does not compile: src/cfitsio-*/utilities/iter_image.c,
-  iter_var.c and src/zlib-*/examples/enough.c. If a library upgrade adds such loops to code
+  iter_var.c, src/cfitsio-*/tests/test_*.c (the unit tests cfitsio has since 4.7.0) and
+  src/zlib-*/examples/enough.c. If a library upgrade adds such loops to code
   that IS compiled, fix that code (gcc 4.1 gnu89 rejects it) rather than adding an exception.
 - Do NOT use `{ }` block scopes to introduce new variable declarations mid-function - move them to the function top instead. This applies even though C89 technically allows declarations at the start of any block; the project style requires function-top only for uniformity.
 - Use `gcc -Wdeclaration-after-statement -fsyntax-only -I src` to find all mixed declarations and code violations. This catches declarations after executable statements, including inside `#if` preprocessor blocks.
@@ -495,8 +583,8 @@ Checking:
   STRIP_WCS_MAX_DUPLICATE_CARDS 1000), used at all 13 deletion sites. Verified: all three frame
   types now strip to zero WCS cards in one pass and are idempotent.
 - Cheap way to test a single tool without disturbing a running test suite: compile it standalone,
-  e.g. `gcc -O1 -o /tmp/strip_test src/astrometry/strip_wcs_keywords.c -I src -I src/cfitsio-4.6.4
-  -L src/cfitsio-4.6.4 -lcfitsio -lm -lz` and run with LD_LIBRARY_PATH=src/cfitsio-4.6.4. Never
+  e.g. `gcc -O1 -o /tmp/strip_test src/astrometry/strip_wcs_keywords.c -I src -I src/cfitsio-4.8.0
+  -L src/cfitsio-4.8.0 -lcfitsio -lm -lz` and run with LD_LIBRARY_PATH=src/cfitsio-4.8.0. Never
   run `make` while a test suite is executing - it swaps the binaries under the running tests.
 
 - Dedicated test: util/examples/test_sip_refit_policy.sh with the SIP_refit_policy_test dataset
@@ -2480,6 +2568,8 @@ Checking:
 
 Both bundled SExtractor trees carry the CLEAN stack changes. When updating either release, preserve the order of comparisons and ties and move the cached geometry with the object in the last occupied slot. Ordered catalogs and segmentation images are useful checks because matching source counts alone can miss a different merge.
 
+SExtractor 2.29.0 evaluation (2026-12-16, nothing changed in the repository). The bundled "2.25.2" tree is upstream astromatic/sextractor commit 3325301 (2020-09-22) plus two local source changes: the USE_MODEL guard around `#include "fft.h"` in src/makeit.c (upstream since 2.28.0) and the CLEAN stack patch. Upstream 2.29.0 (2026-09-16, also master HEAD) changes nothing VaST measures: with the main-pass command line, catalogs from 2.25.2, 2.29.0 and 2.29.0 + CLEAN patch were byte-identical on five image/config cases (57k to 110k detections in the crowded ones), as were segmentation/background check images, the flag and weight image path, and the PSFEx / PSF-fitting path; run time and peak memory were the same. What an update would need: (1) the tag ships no configure - run autogen.sh and `make dist` on a machine with autotools and bundle the dist tarball content (the equal-mtime trick of lib/compile_sextractor.sh still keeps make away from autotools); (2) add `--disable-cfitsio` to the configure line: 2.29.0 enables CFITSIO by default and its configure stops with an error where no system cfitsio is found (CentOS 5, Alpine), which would silently send those hosts to the 2.19.5 fallback, while hosts that have one get a dynamic libcfitsio dependency; `--disable-threads` restores the old no-pthread build (threads are only used by model fitting); (3) re-apply the CLEAN patch with `git apply --3way` (the plain patch fails on one context line in sortit(): upstream removed an unused variable). What it would bring: the file name buffer MAXCHARS 256 -> 4096 (2.25.2 and 2.19.5 strcpy image/catalog names into 256 bytes, so a path of 256+ characters overflows the heap - a one-line backport if the update is not done), K&R function definitions in src/wcs converted to ANSI C (a C23-default clang rejects the old ones), a BACK_PEARSON keyword whose default reproduces the old background mode estimate. Catalogs do differ between platforms for one and the same SExtractor version (the crowded Sgr-04 frame with the vTTU config: 98396 rows on tau, 98399 on Alpine/musl, 98395 on CentOS 5 with gcc 4.1.2, while 2.25.2 and 2.29.0 agree byte for byte on each of the three), so a version comparison must be made on one machine and a few-source difference between CI platforms is not a regression by itself.
+
 The offline catalog matcher reads the authoritative VSX and ASAS-SN files. It builds optional adjacent indexes lazily. The catalog updater can prime them with `lib/catalogs/check_catalogs_offline --prepare-indexes`. A stale index is rebuilt when possible. The matcher scans the original catalog whenever it cannot build or use a valid index. The transient prefilter likewise runs the original shell cuts when a lightcurve cannot be read in the expected format.
 
 The artificial-star driver shares its two fixed reference extractions within one invocation. To repeat a simulation with fresh extractions, set `NMW_ARTSTAR_REFERENCE_CACHE=no`. To omit human-review graphics and UV Ceti annotations on injected frames, set `NMW_ARTSTAR_COMPACT_REPORT=yes`. The uninjected purity baseline always uses the full report.
@@ -2502,6 +2592,12 @@ The small regressions can be run separately from the full system test. They are 
   FLUXERR/MAGERR of every field whose header GAIN differs from the gain VaST chose, TTU
   included. The SATURATE keyword (SATUR_KEY) can override -SATUR_LEVEL in the same way; not
   changed.
+- Author's decision (2026-12-15): a gain set explicitly (command line or default.sex) must win over
+  the one in the image header, so the override above stays as it is.
+- Old SExtractor builds without GAIN_KEY do not fail on `-GAIN_KEY nogain`: readprefs() (prefs.c)
+  feeds command-line `-KEY value` pairs through the same loop as configuration-file lines, and an
+  unknown keyword only prints "GAIN_KEY keyword unknown"; it becomes fatal after 10 such warnings.
+  Putting GAIN_KEY into default.sex would behave the same, so it gives no extra compatibility.
 - check_if_gain_keyword_comment_looks_suspicious() (GAIN comment with both "switch" and
   "position" = a gain switch setting, not e-/ADU) could never match before 2026-12: memmem() got
   sizeof(pointer) as the comment length. It is now a case-insensitive strstr(). None of the GAIN

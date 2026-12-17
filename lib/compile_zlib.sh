@@ -37,6 +37,7 @@ if [ "$1" = "clean" ];then
  if [ -f $TARGET_DIR/libz.a ];then
   rm -f $TARGET_DIR/libz.a
  fi
+ rm -f "$TARGET_DIR/include/zlib.h" "$TARGET_DIR/include/zconf.h"
  echo "Script $0 is done."
  echo " "
  exit
@@ -81,6 +82,15 @@ if [ -d $ZLIB_SOURCE ];then
      echo "Successfully compiled and installed local zlib"
     else
      echo "WARNING: Failed to copy libz.a to $TARGET_DIR"
+    fi
+    # Install the header files that go with this library (zconf.h as ./configure set it up
+    # for this system, that is before 'make distclean' below restores the tracked version)
+    # where 'make install' would put them. lib/check_zlib.sh --cflags points the compiler
+    # there, so the code that uses zlib (CFITSIO) is compiled with the header files of the
+    # library it is linked with, and no zlib development package has to be installed.
+    mkdir -p "$TARGET_DIR/include" && cp -v zlib.h zconf.h "$TARGET_DIR/include/"
+    if [ $? -ne 0 ];then
+     echo "WARNING: Failed to copy zlib.h and zconf.h to $TARGET_DIR/include"
     fi
    else
     echo "WARNING: libz.a was not created"
