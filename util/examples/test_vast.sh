@@ -28392,7 +28392,10 @@ if [ -f ../individual_images_test/2023-05-18_23-29-41__-20.00_400.00s_0008_c.fit
  echo "SN2023ixf N130 image test " 
  echo -n "SN2023ixf N130 image test: " >> vast_test_report.txt 
  cp default.sex.ccd_example default.sex
- lib/autodetect_aperture_main ../individual_images_test/2023-05-18_23-29-41__-20.00_400.00s_0008_c.fit 2>&1 | grep -q -- '-GAIN 1.001'
+ # The pixel values of this PixInsight-calibrated frame are normalized to [0,1], so the
+ # header "EGAIN = 1.001 / [e-/ADU]" (of the original 16-bit data) must not be used: with it
+ # no star reached the SNR needed for plate solving. guess_gain() passes gain 0 instead.
+ lib/autodetect_aperture_main ../individual_images_test/2023-05-18_23-29-41__-20.00_400.00s_0008_c.fit 2>&1 | grep -q -- '-GAIN 0.000'
  if [ $? -ne 0 ];then
   TEST_PASSED=0
   FAILED_TEST_CODES="$FAILED_TEST_CODES SN2023ixfN1300EGAIN"

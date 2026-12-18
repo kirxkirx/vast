@@ -19,6 +19,15 @@ export MAKEFLAGS=""
 export MFLAGS=""
 #
 
+# The bundled CFITSIO and the tools built from its utilities/ directory must see only the
+# bundled headers. gcc searches C_INCLUDE_PATH like -isystem, and an empty element there
+# (a trailing ':' as in 'C_INCLUDE_PATH=/home/user/include:') stands for the current
+# directory. gcc then drops -I. and -I$LIBRARY_SOURCE (the same directory) as duplicates
+# of a system directory, so utilities/*.c picked up an older fitsio.h from the user's
+# directory: fitscopy, fpack and funpack were built against the wrong CFITSIO_SONAME and
+# failed on every file with 'Mismatch in the CFITSIO_SONAME value', and testprog crashed.
+unset C_INCLUDE_PATH CPATH
+
 VAST_DIR=$PWD
 TARGET_DIR=$VAST_DIR/lib
 # When upgrading CFITSIO, carry over the source fixes marked 'VaST:'
