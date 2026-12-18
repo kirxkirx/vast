@@ -98,9 +98,15 @@ Update this file as you learn new things.
   image (fixed 2026-12-18, see the WCSTools bullet above). test_vast.sh's TNS list check
   sat in the database-scripts section that is skipped on GitHub Actions, so CI saw the bad
   list only through the NMW reports; it is now its own "TNS transient list test" section
-  that runs wherever TNS_ID/TNS_NAME are set, fetches 200 entries and checks every line
-  (TNS writes rounded seconds as 60, e.g. 10:05:60.000; put_two_sources_in_one_field
-  accepts ss <= 60). TNS (www.wis-tns.org, AWS eu-west-1) sits behind an AWS load balancer
+  that runs wherever TNS_ID/TNS_NAME are set except on GitHub Actions, fetches 200 entries
+  and checks every line (TNS writes rounded seconds as 60, e.g. 10:05:60.000;
+  put_two_sources_in_one_field accepts ss <= 60). Since 2026-12-18 nothing on GitHub
+  Actions contacts TNS: the workflows no longer pass the TNS_ID/TNS_NAME secrets, and
+  test_vast.sh unsets both at its top when GITHUB_ACTIONS=true (every TNS request in VaST,
+  lib/update_tns_transients_list.sh from the factory or the test, needs them), because the
+  outcome on GitHub depended on the runner machine drawn. TNS is checked by test_vast.sh
+  runs on tau and other machines with credentials. Why: TNS (www.wis-tns.org, AWS
+  eu-west-1) sits behind an AWS load balancer
   whose firewall answers 403 with its own page ("server: awselb/2.0", the same page a request
   without the tns_marker User-Agent gets) to many GitHub runner machines, by IP address:
   2026-12-18 survey of the job logs ("Region:"/"Cloud:" in the job header) of 31 Ubuntu jobs
@@ -111,10 +117,9 @@ Update this file as you learn new things.
   version is both refused and served, and Ubuntu 24.04's curl (8.5.0, OpenSSL 3.0, HTTP/2
   or 1.1) and the CentOS 5 container's curl both work from tau: the system and the curl do
   not matter. The CentOS 5 run that downloaded the list (2026-12-17) just drew a served
-  machine (eastus2); it will be refused as often as Ubuntu. On GitHub a failed download is
-  therefore recorded as STANDALONEDBSCRIPT_TNS_UNAVAILABLE (informational). Never echo
-  TNS_ID/TNS_NAME or other secrets in test_vast.sh: GitHub masks secrets only in the
-  console log, not in the test_vast_full_output.log artifact that tee writes.
+  machine (eastus2); it would be refused as often as Ubuntu. Never echo TNS_ID/TNS_NAME or
+  other secrets in test_vast.sh: GitHub masks secrets only in the console log, not in the
+  test_vast_full_output.log artifact that tee writes.
 - lib/set_good_march.sh decides about -march=native by compiling src/photocurve.c, which needs
   the GSL headers in lib/include AND src/vast_max_measurements_in_ram.h; that header is made by
   the set_vast_limits target, late in the build. So in a fresh tree the test fails: the first

@@ -4,6 +4,15 @@
 # otherwise it will mess up all the plate-solve tests
 unset TELESCOP
 
+# No requests to TNS (www.wis-tns.org) from GitHub Actions: the firewall in front of TNS
+# refuses about two thirds of the machines GitHub runs jobs on (by IP address), so the
+# outcome would depend on the machine a job lands on. Every TNS request needs the TNS
+# credentials (lib/update_tns_transients_list.sh, run by the transient factory and by the
+# TNS transient list test below), so without them none is made.
+if [ "$GITHUB_ACTIONS" == "true" ];then
+ unset TNS_ID TNS_NAME
+fi
+
 # for test runs with AddressSanitizer 
 export ASAN_OPTIONS=strict_string_checks=1:detect_stack_use_after_return=1:check_initialization_order=1:strict_init_order=1
 
@@ -2857,88 +2866,77 @@ fi # if [ "$GITHUB_ACTIONS" != "true" ];then
 # uses to identify candidates. Every line of the list is checked, not only the first: the
 # CSV parser once relied on a gawk 4 feature (FPAT) and with gawk 3, mawk, BSD awk and
 # busybox awk every line came out garbled. Runs wherever TNS credentials (TNS_ID, TNS_NAME)
-# are set, GitHub Actions included, and fetches 200 entries (two pages) to stay short and
-# well within the TNS rate limit. Never print the credentials here: on GitHub Actions this
-# output is saved to an artifact file, where secrets are not masked.
-# On GitHub Actions a download that fails or is refused is recorded under an informational
-# code; elsewhere it is a failure. The firewall in front of TNS answers 403 to about two
-# thirds of the Azure machines GitHub runs jobs on (it goes by the machine's IP address,
-# not by the system or the curl in use; checked on 32 jobs in Oct-Dec 2026). A list that
-# downloads but does not parse is a failure everywhere.
-if [ -n "$TNS_ID" ] && [ -n "$TNS_NAME" ];then
+# are set, except on GitHub Actions (no TNS requests from there, see the top of this
+# script), and fetches 200 entries (two pages) to stay short and well within the TNS rate
+# limit. Never print the credentials here: this output may be saved to a file and shared.
+if [ "$GITHUB_ACTIONS" == "true" ];then
+ echo "Skipping the TNS transient list test on GitHub Actions (no TNS requests from there)"
+elif [ -n "$TNS_ID" ] && [ -n "$TNS_NAME" ];then
  THIS_TEST_START_UNIXSEC=$(date +%s)
  TEST_PASSED=1
  echo "Performing the TNS transient list test "
  echo -n "TNS transient list test: " >> vast_test_report.txt
  rm -f tns_transients_list.txt
- TNS_NUMBER_OF_TRANSIENTS_TO_GET=200 lib/update_tns_transients_list.sh
- TNS_UPDATE_EXIT_CODE=$?
- if [ $TNS_UPDATE_EXIT_CODE -ne 0 ] && [ ! -s tns_transients_list.txt ] && [ "$GITHUB_ACTIONS" == "true" ];then
-  echo "NOT PERFORMED (TNS download failed)" >> vast_test_report.txt
-  echo -e "\n\033[01;34mTNS transient list test \033[01;33mNOT PERFORMED\033[00m (TNS download failed)"
-  FAILED_TEST_CODES="$FAILED_TEST_CODES STANDALONEDBSCRIPT_TNS_UNAVAILABLE"
+ if ! TNS_NUMBER_OF_TRANSIENTS_TO_GET=200 lib/update_tns_transients_list.sh ;then
+  TEST_PASSED=0
+  FAILED_TEST_CODES="$FAILED_TEST_CODES STANDALONEDBSCRIPT_TNS_DOWNLOAD"
+ fi
+ if [ ! -s tns_transients_list.txt ];then
+  TEST_PASSED=0
+  FAILED_TEST_CODES="$FAILED_TEST_CODES STANDALONEDBSCRIPT_TNS_EMPTY"
  else
-  if [ $TNS_UPDATE_EXIT_CODE -ne 0 ];then
+  # Check that the file has a reasonable number of entries (at least 10)
+  TNS_LINE_COUNT=$(wc -l < tns_transients_list.txt | awk '{print $1}')
+  if [ "$TNS_LINE_COUNT" -lt 10 ];then
    TEST_PASSED=0
-   FAILED_TEST_CODES="$FAILED_TEST_CODES STANDALONEDBSCRIPT_TNS_DOWNLOAD"
+   FAILED_TEST_CODES="$FAILED_TEST_CODES STANDALONEDBSCRIPT_TNS_TOO_FEW_${TNS_LINE_COUNT}"
   fi
-  if [ ! -s tns_transients_list.txt ];then
+  # Check the format of every line: RA HH:MM:SS.sss, Dec +DD:MM:SS.ss, then the name
+  # (two words, like "AT 2026abc"), date and magnitude. TNS writes rounded positions with
+  # 60 seconds (10:05:60.000), which lib/put_two_sources_in_one_field accepts.
+  TNS_BAD_LINES=$(awk '$1 !~ /^[0-2][0-9]:[0-5][0-9]:([0-5][0-9]|60)([.][0-9]+)?$/ || $2 !~ /^[+-][0-9][0-9]:[0-5][0-9]:([0-5][0-9]|60)([.][0-9]+)?$/ || NF < 5 {n++} END {print n+0}' tns_transients_list.txt)
+  if [ "$TNS_BAD_LINES" != "0" ];then
+   echo "TNS list lines with a bad format (the first few):"
+   awk '$1 !~ /^[0-2][0-9]:[0-5][0-9]:([0-5][0-9]|60)([.][0-9]+)?$/ || $2 !~ /^[+-][0-9][0-9]:[0-5][0-9]:([0-5][0-9]|60)([.][0-9]+)?$/ || NF < 5' tns_transients_list.txt | head -n 5
    TEST_PASSED=0
-   FAILED_TEST_CODES="$FAILED_TEST_CODES STANDALONEDBSCRIPT_TNS_EMPTY"
-  else
-   # Check that the file has a reasonable number of entries (at least 10)
-   TNS_LINE_COUNT=$(wc -l < tns_transients_list.txt | awk '{print $1}')
-   if [ "$TNS_LINE_COUNT" -lt 10 ];then
-    TEST_PASSED=0
-    FAILED_TEST_CODES="$FAILED_TEST_CODES STANDALONEDBSCRIPT_TNS_TOO_FEW_${TNS_LINE_COUNT}"
-   fi
-   # Check the format of every line: RA HH:MM:SS.sss, Dec +DD:MM:SS.ss, then the name
-   # (two words, like "AT 2026abc"), date and magnitude. TNS writes rounded positions with
-   # 60 seconds (10:05:60.000), which lib/put_two_sources_in_one_field accepts.
-   TNS_BAD_LINES=$(awk '$1 !~ /^[0-2][0-9]:[0-5][0-9]:([0-5][0-9]|60)([.][0-9]+)?$/ || $2 !~ /^[+-][0-9][0-9]:[0-5][0-9]:([0-5][0-9]|60)([.][0-9]+)?$/ || NF < 5 {n++} END {print n+0}' tns_transients_list.txt)
-   if [ "$TNS_BAD_LINES" != "0" ];then
-    echo "TNS list lines with a bad format (the first few):"
-    awk '$1 !~ /^[0-2][0-9]:[0-5][0-9]:([0-5][0-9]|60)([.][0-9]+)?$/ || $2 !~ /^[+-][0-9][0-9]:[0-5][0-9]:([0-5][0-9]|60)([.][0-9]+)?$/ || NF < 5' tns_transients_list.txt | head -n 5
-    TEST_PASSED=0
-    FAILED_TEST_CODES="$FAILED_TEST_CODES STANDALONEDBSCRIPT_TNS_FORMAT_${TNS_BAD_LINES}"
-   fi
-   FIRST_RA=$(head -n 1 tns_transients_list.txt | awk '{print $1}')
-   FIRST_DEC=$(head -n 1 tns_transients_list.txt | awk '{print $2}')
-   if ! lib/hms2deg "$FIRST_RA" "$FIRST_DEC" &> /dev/null ;then
-    TEST_PASSED=0
-    FAILED_TEST_CODES="$FAILED_TEST_CODES STANDALONEDBSCRIPT_TNS_FORMAT"
-   fi
-   # Check that no entry has RA=00:00:00.00 (bogus coordinate)
-   if grep -q '00:00:00.00' tns_transients_list.txt ;then
-    TEST_PASSED=0
-    FAILED_TEST_CODES="$FAILED_TEST_CODES STANDALONEDBSCRIPT_TNS_BOGUS_COORDS"
-   fi
-   # Test position matching with lib/put_two_sources_in_one_field, which also reports
-   # every list line it cannot parse
-   MATCH_OUTPUT=$(lib/put_two_sources_in_one_field "$FIRST_RA" "$FIRST_DEC" tns_transients_list.txt 15 2>&1)
-   if ! echo "$MATCH_OUTPUT" | grep -q "FOUND" ;then
-    TEST_PASSED=0
-    FAILED_TEST_CODES="$FAILED_TEST_CODES STANDALONEDBSCRIPT_TNS_SELFMATCH"
-   fi
-   if echo "$MATCH_OUTPUT" | grep -q "ERROR" ;then
-    echo "$MATCH_OUTPUT" | grep "ERROR" | head -n 5
-    TEST_PASSED=0
-    FAILED_TEST_CODES="$FAILED_TEST_CODES STANDALONEDBSCRIPT_TNS_MATCH_ERROR"
-   fi
+   FAILED_TEST_CODES="$FAILED_TEST_CODES STANDALONEDBSCRIPT_TNS_FORMAT_${TNS_BAD_LINES}"
   fi
-  rm -f tns_transients_list.txt
-
-  THIS_TEST_STOP_UNIXSEC=$(date +%s)
-  THIS_TEST_TIME_MIN_STR=$(echo "$THIS_TEST_STOP_UNIXSEC" "$THIS_TEST_START_UNIXSEC" | awk '{printf "%.1f min", ($1-$2)/60.0}')
-
-  # Make an overall conclusion for this test
-  if [ $TEST_PASSED -eq 1 ];then
-   echo -e "\n\033[01;34mTNS transient list test \033[01;32mPASSED\033[00m ($THIS_TEST_TIME_MIN_STR)"
-   echo "PASSED ($THIS_TEST_TIME_MIN_STR)" >> vast_test_report.txt
-  else
-   echo -e "\n\033[01;34mTNS transient list test \033[01;31mFAILED\033[00m ($THIS_TEST_TIME_MIN_STR)"
-   echo "FAILED ($THIS_TEST_TIME_MIN_STR)" >> vast_test_report.txt
+  FIRST_RA=$(head -n 1 tns_transients_list.txt | awk '{print $1}')
+  FIRST_DEC=$(head -n 1 tns_transients_list.txt | awk '{print $2}')
+  if ! lib/hms2deg "$FIRST_RA" "$FIRST_DEC" &> /dev/null ;then
+   TEST_PASSED=0
+   FAILED_TEST_CODES="$FAILED_TEST_CODES STANDALONEDBSCRIPT_TNS_FORMAT"
   fi
+  # Check that no entry has RA=00:00:00.00 (bogus coordinate)
+  if grep -q '00:00:00.00' tns_transients_list.txt ;then
+   TEST_PASSED=0
+   FAILED_TEST_CODES="$FAILED_TEST_CODES STANDALONEDBSCRIPT_TNS_BOGUS_COORDS"
+  fi
+  # Test position matching with lib/put_two_sources_in_one_field, which also reports
+  # every list line it cannot parse
+  MATCH_OUTPUT=$(lib/put_two_sources_in_one_field "$FIRST_RA" "$FIRST_DEC" tns_transients_list.txt 15 2>&1)
+  if ! echo "$MATCH_OUTPUT" | grep -q "FOUND" ;then
+   TEST_PASSED=0
+   FAILED_TEST_CODES="$FAILED_TEST_CODES STANDALONEDBSCRIPT_TNS_SELFMATCH"
+  fi
+  if echo "$MATCH_OUTPUT" | grep -q "ERROR" ;then
+   echo "$MATCH_OUTPUT" | grep "ERROR" | head -n 5
+   TEST_PASSED=0
+   FAILED_TEST_CODES="$FAILED_TEST_CODES STANDALONEDBSCRIPT_TNS_MATCH_ERROR"
+  fi
+ fi
+ rm -f tns_transients_list.txt
+
+ THIS_TEST_STOP_UNIXSEC=$(date +%s)
+ THIS_TEST_TIME_MIN_STR=$(echo "$THIS_TEST_STOP_UNIXSEC" "$THIS_TEST_START_UNIXSEC" | awk '{printf "%.1f min", ($1-$2)/60.0}')
+
+ # Make an overall conclusion for this test
+ if [ $TEST_PASSED -eq 1 ];then
+  echo -e "\n\033[01;34mTNS transient list test \033[01;32mPASSED\033[00m ($THIS_TEST_TIME_MIN_STR)"
+  echo "PASSED ($THIS_TEST_TIME_MIN_STR)" >> vast_test_report.txt
+ else
+  echo -e "\n\033[01;34mTNS transient list test \033[01;31mFAILED\033[00m ($THIS_TEST_TIME_MIN_STR)"
+  echo "FAILED ($THIS_TEST_TIME_MIN_STR)" >> vast_test_report.txt
  fi
  #
  echo "$FAILED_TEST_CODES" >> vast_test_incremental_list_of_failed_test_codes.txt
@@ -38271,9 +38269,6 @@ if [ "$FAILED_TEST_CODES" != "NONE" ];then
  FAILED_TEST_CODES="${FAILED_TEST_CODES// VIZQUERYTEST_RETRY/}"
  # ...and is not performed at all while the internet check finds VizieR unavailable
  FAILED_TEST_CODES="${FAILED_TEST_CODES// VIZQUERYTEST_VIZIER_UNAVAILABLE/}"
- # TNS refused or failed the download on GitHub Actions (recorded only there; the code
- # stays in vast_test_report.txt)
- FAILED_TEST_CODES="${FAILED_TEST_CODES// STANDALONEDBSCRIPT_TNS_UNAVAILABLE/}"
  # The optional ASAS-SN catalog could not be downloaded from any source: a mirror problem,
  # not a VaST code failure (the code stays in vast_test_report.txt)
  FAILED_TEST_CODES="${FAILED_TEST_CODES// ASASSNV_CATALOG_UNAVAILABLE/}"

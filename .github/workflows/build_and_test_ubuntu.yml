@@ -160,8 +160,7 @@ jobs:
       - name: Test VaST
         env:
           #TEST_VAST_CURL_PROXY: ${{ secrets.TEST_VAST_CURL_PROXY }}
-          TNS_ID: ${{ secrets.TNS_ID }}
-          TNS_NAME: ${{ secrets.TNS_NAME }}
+          # No TNS credentials: test_vast.sh makes no TNS requests on GitHub Actions
           VAST_TEST_DATA_CACHE: ${{ runner.temp }}/vast_test_data_cache
         run: |
           util/examples/test_vast.sh 2>&1 | tee test_artifacts/test_vast_full_output.log

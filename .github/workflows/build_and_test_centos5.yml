@@ -208,14 +208,12 @@ jobs:
       - name: Run the VaST system test in the CentOS 5 container
         if: env.RUN_SYSTEM_TEST == 'true'
         timeout-minutes: 325
-        env:
-          TNS_ID: ${{ secrets.TNS_ID }}
-          TNS_NAME: ${{ secrets.TNS_NAME }}
+        # No TNS credentials: test_vast.sh makes no TNS requests on GitHub Actions
         run: |
           set -o pipefail
           WORK_PARENT=$(dirname "$GITHUB_WORKSPACE")
           docker run --rm --name vast-centos5-system-test --user "$(id -u):$(id -g)" -e HOME=/tmp \
-            -e GITHUB_ACTIONS -e GITHUB_REPOSITORY -e TNS_ID -e TNS_NAME \
+            -e GITHUB_ACTIONS -e GITHUB_REPOSITORY \
             -e VAST_TEST_DATA_CACHE="$RUNNER_TEMP/vast_test_data_cache" \
             -v "$WORK_PARENT:$WORK_PARENT" \
             -v "$RUNNER_TEMP/vast_test_data_cache:$RUNNER_TEMP/vast_test_data_cache" \
