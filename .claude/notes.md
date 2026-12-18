@@ -2779,3 +2779,38 @@ The small regressions can be run separately from the full system test. They are 
   yields no entries. Before, an empty list exited 0, so the factory's fallback
   (|| cp ../tocp_transients_list.txt ...) never ran and the empty list overwrote the cached
   good copy in ../.
+
+## ariel nightly test 2026-12-17 (f40f4a0f): float [0,1] gain, C_INCLUDE_PATH and CFITSIO tools
+- The TOCP codes of that run (NMWNCASAUG310110_TOCPID, NMWNVUL24ST0110b, (FZ_|LC_)
+  NMWSTLFINDNVUL240110, LC_NMWVUL24ST0110b, TICATESSFINDNVUL240110) are the empty-list bug
+  fixed in 881f9431 (0-byte tocp_transients_list.txt in the report). STANDALONEDBSCRIPT001a/b
+  _GCVS are the known GCVS outages, stripped at the end of test_vast.sh; GCVS answered from
+  ariel with both its curls minutes later.
+- SN2023ixf N130 test (PLATESOLVE, 001, 001a, 002, 003) failed since 698e7d11. The image is a
+  PixInsight-calibrated float frame normalized to [0,1] that keeps "EGAIN = 1.001 / [e-/ADU]"
+  (16-bit data) and "GAIN = 139 / Sensor gain". Before 698e7d11 SExtractor silently used 139;
+  with -GAIN 1.001 -GAIN_KEY nogain FLUXERR is all Poisson noise and no star passes the SNR 20
+  cut of make_outxyls_for_astrometric_calibration ('too few high-SNR stars (0<10)').
+  guess_gain() now passes gain 0 for any BITPIX -32/-64 image with no pixel above 1.0 (and one
+  above 0), checked after BUNIT/UNITS/Siril and before EGAIN/GAIN (author's choice, 2026-12-17;
+  a non-default default.sex gain still wins). Gain 0 and EGAIN x 65535 both gave ~725 high-SNR
+  stars and the documented 253 UCAC5 matches. Of 208 test images (21 floating-point: TICA, SPOC
+  TESS, HST, ZTF, Siril stacks) only this one changed its SExtractor options. The detection reads
+  the image row by row and stops at the first pixel above 1.0.
+- C_INCLUDE_PATH with an empty element ('/home/kirill/include:' in ariel's login shell) adds the
+  current directory as a SYSTEM include directory, and gcc then drops -I. and -I<cwd> (compared
+  by inode) as duplicates. Files in a subdirectory (CFITSIO utilities/*.c) then took the old
+  fitsio.h of /home/kirill/include (CFITSIO_SONAME 10 vs 11 of 4.8.0): fitscopy, fpack and funpack
+  failed on every file with 'Mismatch in the CFITSIO_SONAME value' (exit 104), the build's
+  'usage' sanity check passed them, and testprog segfaulted in ffclos() after the failed ffopen().
+  Its log was empty (stdout buffered at the crash); stdbuf -o0 ./testprog shows the message.
+  Hidden before 4.8.0 since both headers had SONAME 10. lib/compile_cfitsio.sh now unsets
+  C_INCLUDE_PATH and CPATH. gcc -H -fsyntax-only shows which header a file really includes.
+- ariel environments differ: the login shell has conda curl 7.85, /home/kirill/bin/sex 2.25.3
+  (an interactive build then skips the bundled SExtractor) and the C_INCLUDE_PATH above; cron
+  has /usr/bin/curl 7.61 and builds the bundled 2.25.2. lib/set_good_march.sh compiles
+  src/photocurve.c against the GSL headers in lib/include, which a fresh clone does not have yet
+  when CFITSIO is built: a fresh clone builds CFITSIO with plain -O2, an old tree with
+  -march=native. The 03:00 cron job runs git_pull_run_test_email_on_failure.sh in
+  /data2/kirill/vast_test/vast; experiment in a sibling clone (../ holds the test data,
+  exclusion_list.txt and the list caches, shared with the cron copy).

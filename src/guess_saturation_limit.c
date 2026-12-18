@@ -147,6 +147,67 @@ int check_if_gain_keyword_comment_looks_suspicious( char *gain_keyword_comment )
  return 0;
 }
 
+// 1 - a 2-D floating-point image with no pixel above 1.0 and at least one above 0.0:
+//     processing software rescaled the data to [0,1] (PixInsight writes calibrated frames
+//     like this), while the header may still carry the EGAIN/GAIN of the original integer
+//     data, which does not describe these pixel values
+// 0 - an integer image, a pixel above 1.0 found, or the pixels could not be read
+// Reading stops at the first pixel above 1.0, so an image in ADU costs about one row.
+static int is_floating_point_image_normalized_to_unity( fitsfile *fptr ) {
+ int status= 0;
+ int bitpix;
+ int naxis;
+ int anynul;
+ long naxes[2];
+ long fpixel[2];
+ long i;
+ double *row;
+ int found_positive_pixel= 0;
+ int result= 1;
+
+ if ( 0 != fits_get_img_type( fptr, &bitpix, &status ) ) {
+  return 0;
+ }
+ if ( bitpix != FLOAT_IMG && bitpix != DOUBLE_IMG ) {
+  return 0;
+ }
+ if ( 0 != fits_get_img_dim( fptr, &naxis, &status ) || naxis != 2 ) {
+  return 0;
+ }
+ if ( 0 != fits_get_img_size( fptr, 2, naxes, &status ) || naxes[0] < 1 || naxes[1] < 1 ) {
+  return 0;
+ }
+ row= (double *)malloc( naxes[0] * sizeof( double ) );
+ if ( row == NULL ) {
+  return 0;
+ }
+ fpixel[0]= 1;
+ for ( fpixel[1]= 1; fpixel[1] <= naxes[1]; fpixel[1]++ ) {
+  if ( 0 != fits_read_pix( fptr, TDOUBLE, fpixel, naxes[0], NULL, row, &anynul, &status ) ) {
+   result= 0;
+   break;
+  }
+  for ( i= 0; i < naxes[0]; i++ ) {
+   // a NaN pixel fails both comparisons and is skipped
+   if ( row[i] > 1.0 ) {
+    result= 0;
+    break;
+   }
+   if ( row[i] > 0.0 ) {
+    found_positive_pixel= 1;
+   }
+  }
+  if ( result == 0 ) {
+   break;
+  }
+ }
+ free( row );
+ if ( found_positive_pixel == 0 ) {
+  result= 0;
+ }
+ return result;
+}
+
 // Try to set the correct CCD gain (in the units of e-/ADU) from FITS image header
 // operation_mode=0 // do nothing
 // operation_mode=1 // force the use of gain guessed from images
@@ -271,6 +332,20 @@ int guess_gain( char *fitsfilename, char *resulting_sextractor_cl_parameter_stri
      return 0;
     }
    }
+  }
+
+  // The same for any floating-point image rescaled to [0,1]: a PixInsight-calibrated frame
+  // of a N.I.N.A. raw file keeps "EGAIN = 1.001 / [e-/ADU]" of the 16-bit data. With that
+  // gain SExtractor counted a star of flux ~1 as ~1 electron, FLUXERR was all Poisson noise
+  // and no star reached the SNR needed for plate solving (SN2023ixf N130 test). Gain 0 leaves
+  // the Poisson term out. This goes before EGAIN/GAIN as neither describes these pixel values.
+  status= 0;
+  if ( 1 == is_floating_point_image_normalized_to_unity( fptr ) ) {
+   fits_close_file( fptr, &status ); // close file
+   guessed_gain= 0.0;
+   sprintf( resulting_sextractor_cl_parameter_string, "-GAIN %.3lf " SEXTRACTOR_IGNORE_HEADER_GAIN, guessed_gain );
+   fprintf( stderr, "The gain value is set to 0 for the floating-point image %s with pixel values normalized to [0,1] (a gain from the header would be in e-/ADU of the original data)\n", fitsfilename );
+   return 0;
   }
 
   // N.I.N.A. (or is it PixInsight?) writes both EGAIN and GAIN keywords and the gain value is in EGAIN, so we try to find this keyword first

@@ -86,6 +86,17 @@ echo "$OUT" | grep -q -- '-GAIN 1.500 ' || fail "negative GAIN: $OUT"
 OUT=$("$GUESS" gain_good.fits 2>> guess.log) || fail "guess_saturation_limit_main gain_good.fits"
 echo "$OUT" | grep -q -- '-GAIN 1.750 ' || fail "a good GAIN keyword was rejected: $OUT"
 
+# A floating-point image rescaled to [0,1] (PixInsight writes calibrated frames like this)
+# keeps the EGAIN of the original 16-bit data, which does not describe its pixel values:
+# VaST must pass gain 0. The same image left in ADU must keep its EGAIN. The CFITSIO pixel
+# filter writes BITPIX = -32 and copies the header.
+"$ROOT/util/fitscopy" 'egain_only.fits[pixr X/65535.]' egain_normalized.fits >> fitscopy.log 2>&1 || fail "fitscopy could not make egain_normalized.fits"
+"$ROOT/util/fitscopy" 'egain_only.fits[pixr X*1.]' egain_float_adu.fits >> fitscopy.log 2>&1 || fail "fitscopy could not make egain_float_adu.fits"
+OUT=$("$GUESS" egain_normalized.fits 2>> guess.log) || fail "guess_saturation_limit_main egain_normalized.fits"
+echo "$OUT" | grep -q -- '-GAIN 0.000 -GAIN_KEY nogain ' || fail "the EGAIN of a [0,1] floating-point image was used: $OUT"
+OUT=$("$GUESS" egain_float_adu.fits 2>> guess.log) || fail "guess_saturation_limit_main egain_float_adu.fits"
+echo "$OUT" | grep -q -- '-GAIN 0.380 -GAIN_KEY nogain ' || fail "the EGAIN of a floating-point image in ADU was not used: $OUT"
+
 # SExtractor must measure the EGAIN+GAIN image with the gain VaST chose,
 # exactly like the image without the GAIN keyword. The run without
 # -GAIN_KEY shows that this SExtractor would read the header GAIN, so the
