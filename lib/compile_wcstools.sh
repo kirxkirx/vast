@@ -25,7 +25,9 @@ TARGET_DIR=$VAST_DIR/lib
 # add makefile that will run gmake
 # REPEAT THE SAME for wcstools-?.?.?/libwcs
 # and carry over the source fixes marked 'VaST:' (grep -rn 'VaST:' src/wcstools-*)
-# unless the new release has them: libwcs/wcsinit.c PVi_j loop bound
+# unless the new release has them: libwcs/wcsinit.c PVi_j loop bound;
+# libwcs/imgetwcs.c ChangeFITSWCS() NULL header/filename (sky2xy and xy2sky crashed on a
+# missing image file and in their command-line WCS mode); xy2sky.c unreadable image file
 
 LIBRARY_SOURCE=$VAST_DIR/src/wcstools-3.9.7
 

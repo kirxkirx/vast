@@ -387,6 +387,14 @@ char **av;
 	    wcs->ndec = ndec;
 	}
 
+    /* VaST: a first argument that is not a number names an image file, as in
+       sky2xy. Report one that cannot be read instead of falling through to the
+       command-line WCS below or using wcs uninitialized. */
+    else if (!isnum (fn)) {
+	fprintf (stderr, "%s: cannot read image file\n", fn);
+	exit (1);
+	}
+
     else if (isnum (*av)) {
 	fn = NULL;
 	lhead = 14400;
@@ -408,6 +416,13 @@ char **av;
 	    free (header);
 	    exit (1);
 	    }
+	}
+
+    /* VaST: neither an image file nor coordinates after the first argument:
+       wcs would be used (and freed) uninitialized */
+    else {
+	fprintf (stderr, "%s: cannot read image file\n", fn);
+	exit (1);
 	}
 
     /* Loop through arguments */

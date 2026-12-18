@@ -386,8 +386,15 @@ int	verbose;	/* Extra printing if =1 */
     char temp[16];
     char *cwcs;
 
+    /* VaST: sky2xy passes a NULL header when the image file cannot be read,
+       and sky2xy and xy2sky pass a NULL filename for a WCS set on the command
+       line; both crashed here. cwcs was also left unset without a filename. */
+    if (header == NULL)
+	return (NULL);
+    cwcs = NULL;
+
     /* Set the world coordinate system from the image header */
-    if (strlen (filename) > 0) {
+    if (filename != NULL && strlen (filename) > 0) {
 	cwcs = strchr (filename, '%');
 	if (cwcs != NULL)
 	    cwcs++;

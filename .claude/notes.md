@@ -46,7 +46,16 @@ Update this file as you learn new things.
   them.
 - Local fixes in bundled WCSTools sources carry a `VaST:` comment and are listed in the header
   of lib/compile_wcstools.sh, so an upgrade can carry them over (2026-12: libwcs/wcsinit.c
-  PVi_j loop started at k = MAXPV, one past prj.ppv[2*MAXPV] and projppv[2*MAXPV]; UBSan).
+  PVi_j loop started at k = MAXPV, one past prj.ppv[2*MAXPV] and projppv[2*MAXPV]; UBSan.
+  2026-12-18: ChangeFITSWCS() in libwcs/imgetwcs.c called strlen/strncmp on a NULL filename
+  or header, so sky2xy and xy2sky segfaulted on a missing image file and always in their
+  command-line WCS mode (-j RA Dec -p scale -s w h); xy2sky.c now reports an unreadable
+  image. Upstream 3.9.7 and the Debian/Ubuntu packages crash the same way.) WCSTools has
+  no public repository or tracker: fixes go by e-mail to Jessica Mink (jmink@cfa.harvard.edu)
+  and to the Debian bug tracker (package wcstools). The 3.9.7 tarball was re-released on
+  2022-08-11 (getpix float formatting fix, fileutil.c changes); VaST has the April copy.
+  Build WCSTools sources with -std=gnu99, as its makefile does: gcc 15+ defaults to C23,
+  which rejects their K&R declarations ("too many arguments to function").
 - CentOS 5 CI (.github/workflows/build_and_test_centos5.yml, added 2026-12-17): gcc 4.1.2 /
   glibc 2.5 / bash 3.2 / gawk 3.1.5 build on every branch push plus five offline tests, full
   test_vast.sh weekly (Sun 08:17 UTC) and on workflow_dispatch. Frozen
@@ -85,8 +94,19 @@ Update this file as you learn new things.
   TNS CSV parser of lib/update_tns_transients_list.sh (see the awk section) gave a garbage
   tns_transients_list.txt with gawk 3.1.5, and put_two_sources_in_one_field then wrote
   "ERROR parsing input coordinates" into every NMW transient report (*_ERROR_MESSAGE_IN_
-  index_html). lib/bin/xy2sky segfaults when its image does not exist (also on tau); the
-  tests call it only to probe the WCS, so this showed up only after the failed solves.
+  index_html). The solves that failed also exposed the xy2sky/sky2xy segfault on a missing
+  image (fixed 2026-12-18, see the WCSTools bullet above). test_vast.sh's TNS list check
+  sat in the database-scripts section that is skipped on GitHub Actions, so CI saw the bad
+  list only through the NMW reports; it is now its own "TNS transient list test" section
+  that runs wherever TNS_ID/TNS_NAME are set, fetches 200 entries and checks every line
+  (TNS writes rounded seconds as 60, e.g. 10:05:60.000; put_two_sources_in_one_field
+  accepts ss <= 60). The Ubuntu runner gets "403 Forbidden" from TNS on every run (seen in
+  all three December runs checked) while the CentOS 5 container on the same kind of runner,
+  with the same secrets and a curl without HTTP/2, downloads the list, and tau's curl with
+  HTTP/2 works too: cause unknown. On GitHub a failed download is therefore recorded as
+  STANDALONEDBSCRIPT_TNS_UNAVAILABLE (informational). Never echo TNS_ID/TNS_NAME or other
+  secrets in test_vast.sh: GitHub masks secrets only in the console log, not in the
+  test_vast_full_output.log artifact that tee writes.
 - lib/set_good_march.sh decides about -march=native by compiling src/photocurve.c, which needs
   the GSL headers in lib/include AND src/vast_max_measurements_in_ram.h; that header is made by
   the set_vast_limits target, late in the build. So in a fresh tree the test fails: the first
