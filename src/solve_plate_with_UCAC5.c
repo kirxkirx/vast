@@ -6550,23 +6550,27 @@ int correct_measured_positions_bruteforce( struct detected_star *stars, int N, d
 // terminates, so we die promptly instead of lingering. This is Linux-specific;
 // on other platforms it is a no-op and we rely on the caller's own timeout
 // (which kills the whole process group) for cleanup.
+//
+// A parent PID of 1 does not mean that the parent is gone: the parent may be
+// PID 1 itself, for example a script started as the main command of a Docker
+// container ('docker run image util/examples/test_vast.sh'). Treating that as
+// orphaning made every direct call of solve_plate_with_UCAC5 from such a script
+// fail. So we remember the parent we started with and only exit if it changes.
+// This is called first thing in main(), so the window in which an orphaning
+// would go unnoticed is the program start-up; the caller's own timeout covers it.
 static void exit_when_parent_dies( void ) {
 #if defined( __linux__ )
- // If we are already orphaned (reparented to init, PID 1) there is nothing to
- // wait for -- bail out immediately.
- if ( getppid() == 1 ) {
-  fprintf( stderr, "solve_plate_with_UCAC5: parent process already gone -- exiting\n" );
-  _exit( EXIT_FAILURE );
- }
+ pid_t parent_pid;
+ parent_pid= getppid();
  if ( prctl( PR_SET_PDEATHSIG, SIGTERM ) != 0 ) {
   // Non-fatal: we just lose this safety net.
   fprintf( stderr, "solve_plate_with_UCAC5: WARNING: prctl(PR_SET_PDEATHSIG) failed -- parent-death watchdog not armed\n" );
   return;
  }
- // Race: the parent may have died between the getppid() check above and the
- // prctl() call, in which case the death signal was never scheduled. Re-check
- // and self-terminate if so.
- if ( getppid() == 1 ) {
+ // Race: the parent may have died between the getppid() call above and the
+ // prctl() call, in which case the death signal was never scheduled and we have
+ // been reparented (to init or to a subreaper). Re-check and self-terminate if so.
+ if ( getppid() != parent_pid ) {
   fprintf( stderr, "solve_plate_with_UCAC5: parent died during startup -- exiting\n" );
   _exit( EXIT_FAILURE );
  }

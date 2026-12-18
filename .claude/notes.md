@@ -75,7 +75,18 @@ Update this file as you learn new things.
   isfinite(x) finite(x)` fallback of pgfv.c - gcc 4.1 (gnu89, glibc 2.5) has no isfinite and
   the link fails; new C code that uses isfinite() needs the same three lines.
   util/examples/test_transient_altaz.sh run on its own calls python3 without checking for it
-  (test_vast.sh checks before calling it).
+  (test_vast.sh checks before calling it). First system test (run 50153971814, 2026-12-17):
+  200 min of tests, 3h24m job, so the time limit and the vsyscall page were fine; it failed
+  for two real bugs. (1) In the container test_vast.sh is PID 1 (test-env exec's it), and
+  solve_plate_with_UCAC5 took getppid() == 1 for "parent already gone" and exited, so every
+  test that calls it directly failed (HOTPIXIMAGE, SAIRC600, SINTEZ, SMALLSKYMARK, 104HER);
+  it now remembers its starting parent PID instead. Reproduce without docker:
+  `unshare -Urpf --mount-proc bash -c 'util/solve_plate_with_UCAC5; true'`. (2) The FPAT
+  TNS CSV parser of lib/update_tns_transients_list.sh (see the awk section) gave a garbage
+  tns_transients_list.txt with gawk 3.1.5, and put_two_sources_in_one_field then wrote
+  "ERROR parsing input coordinates" into every NMW transient report (*_ERROR_MESSAGE_IN_
+  index_html). lib/bin/xy2sky segfaults when its image does not exist (also on tau); the
+  tests call it only to probe the WCS, so this showed up only after the failed solves.
 - lib/set_good_march.sh decides about -march=native by compiling src/photocurve.c, which needs
   the GSL headers in lib/include AND src/vast_max_measurements_in_ram.h; that header is made by
   the set_vast_limits target, late in the build. So in a fresh tree the test fails: the first
@@ -217,7 +228,11 @@ Traps:
   variable first, then print it.
 - gawk-only features: gensub, asort, asorti, strftime, systime, mktime, patsplit, length(array),
   IGNORECASE, PROCINFO, FPAT, FIELDWIDTHS, RT, BEGINFILE/ENDFILE, @include, switch, |&, ** (use
-  ^), and the regex escapes \y \< \> \s \w. Count array elements yourself.
+  ^), and the regex escapes \y \< \> \s \w. Count array elements yourself. An unsupported FPAT
+  or FIELDWIDTHS is just an ordinary variable to the other awks: they split on white space
+  without any message (the TNS list of 2026-12, mawk and gawk 3.1.5). For quoted CSV use
+  split_csv_record() of lib/update_tns_transients_list.sh (match() on ^"([^"]|"")*" plus
+  index() for the comma), tested with all four awks and gawk 3.1.5.
 - Regex interval expressions {n,m}: missing in mawk 1.3.3 (Debian 10, Ubuntu 18.04) and off by
   default in gawk 3.x (Scientific Linux 5.6). Write the repetition out. In a regex passed as a
   string, prefer a bracket expression ([.]) to an escaped character ("\\.").
@@ -245,8 +260,10 @@ Checking:
   catches the print/printf comparison trap or {n,m}.
 - Run the program with the other awks where possible: mawk and original-awk (the one-true-awk)
   are Debian/Ubuntu packages, busybox awk is "busybox awk", and macOS and FreeBSD have the
-  one-true-awk as /usr/bin/awk. On tau only gawk is installed (2026-11-23), and docker run fails
-  there.
+  one-true-awk as /usr/bin/awk. On tau only gawk is installed (2026-11-23), but docker works
+  there (2026-12): sx-ubuntu2404:local or ubuntu:24.04 have mawk (apt-get install original-awk
+  adds the one-true-awk), vast-alpine-min:local has busybox awk and vast-centos5:ci gawk 3.1.5
+  (run it through /opt/vast_ci/legacy-env). Mount the test files with -v DIR:/t:ro.
 
 ## bash 3.2 traps (macOS /bin/bash 3.2.57 runs every `#!/usr/bin/env bash` script on the macOS CI runner)
 

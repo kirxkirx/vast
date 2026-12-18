@@ -128,26 +128,54 @@ download_tns_page() {
 # CSV columns (0-indexed):
 #   0=ID, 1=Name, 2=RA, 3=DEC, 18=Discovery Mag/Flux, 20=Discovery Date (UT)
 #
-# The CSV is quoted, comma-separated. We use awk with FPAT to handle quoted fields.
+# The CSV is quoted, comma-separated, and quoted fields may contain commas
+# (e.g. "ALeRCE, Rubin"). The fields are split by split_csv_record() in plain
+# POSIX awk: FPAT, the gawk way of doing this, needs gawk 4.0 or newer and is
+# silently ignored by gawk 3, mawk, BSD awk and busybox awk, which then split
+# the records on white space and produce a garbage list.
 # This is called after every downloaded page, so the output list is written
 # incrementally and other VaST copies may pick up a partial (but well-formed)
 # list while the download is still in progress.
 parse_tns_csv_to_list() {
- awk 'BEGIN {
-  FPAT = "([^,]*)|(\"[^\"]*\")"
+ awk '
+ # Split one CSV record into field[1..n] and return n. A quoted field ends at
+ # the first quote that is not doubled; a doubled quote inside it stands for one.
+ function split_csv_record(record, field,    n, comma_position) {
+  split("", field)
+  n = 0
+  while (1) {
+   n++
+   field[n] = ""
+   if (substr(record, 1, 1) == "\"" && match(record, /^"([^"]|"")*"/)) {
+    field[n] = substr(record, 2, RLENGTH - 2)
+    gsub(/""/, "\"", field[n])
+    record = substr(record, RLENGTH + 1)
+   }
+   comma_position = index(record, ",")
+   if (comma_position == 0) {
+    field[n] = field[n] record
+    return n
+   }
+   field[n] = field[n] substr(record, 1, comma_position - 1)
+   record = substr(record, comma_position + 1)
+  }
+ }
+ BEGIN {
+  split("", f)
  }
  NR > 1 {
-  # Strip quotes from fields
-  gsub(/"/, "", $2)   # Name
-  gsub(/"/, "", $3)   # RA
-  gsub(/"/, "", $4)   # DEC
-  gsub(/"/, "", $19)  # Discovery Mag/Flux
-  gsub(/"/, "", $21)  # Discovery Date (UT)
+  split_csv_record($0, f)
+  # Strip any remaining quotes from the fields we use
+  gsub(/"/, "", f[2])   # Name
+  gsub(/"/, "", f[3])   # RA
+  gsub(/"/, "", f[4])   # DEC
+  gsub(/"/, "", f[19])  # Discovery Mag/Flux
+  gsub(/"/, "", f[21])  # Discovery Date (UT)
   # Skip entries with missing coordinates
-  if ($3 == "" || $4 == "") next
+  if (f[3] == "" || f[4] == "") next
   # Convert discovery date from "2026-03-29 20:24:01.728" to "2026-03-29.85"
   # (fractional day, matching the format used in other transient lists)
-  date_str = $21
+  date_str = f[21]
   split(date_str, dt, " ")
   if (dt[2] != "") {
    split(dt[2], tm, ":")
@@ -157,9 +185,9 @@ parse_tns_csv_to_list() {
    date_out = dt[1]
   }
   # Discovery magnitude (may be empty)
-  mag = $19
+  mag = f[19]
   if (mag == "") mag = "---"
-  printf "%s %s  %s  %s %s\n", $3, $4, $2, date_out, mag
+  printf "%s %s  %s  %s %s\n", f[3], f[4], f[2], date_out, mag
  }' "$TNS_TEMP_FILE" > "$TNS_LIST_FILE"
 }
 
