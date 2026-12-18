@@ -100,13 +100,21 @@ Update this file as you learn new things.
   list only through the NMW reports; it is now its own "TNS transient list test" section
   that runs wherever TNS_ID/TNS_NAME are set, fetches 200 entries and checks every line
   (TNS writes rounded seconds as 60, e.g. 10:05:60.000; put_two_sources_in_one_field
-  accepts ss <= 60). The Ubuntu runner gets "403 Forbidden" from TNS on every run (seen in
-  all three December runs checked) while the CentOS 5 container on the same kind of runner,
-  with the same secrets and a curl without HTTP/2, downloads the list, and tau's curl with
-  HTTP/2 works too: cause unknown. On GitHub a failed download is therefore recorded as
-  STANDALONEDBSCRIPT_TNS_UNAVAILABLE (informational). Never echo TNS_ID/TNS_NAME or other
-  secrets in test_vast.sh: GitHub masks secrets only in the console log, not in the
-  test_vast_full_output.log artifact that tee writes.
+  accepts ss <= 60). TNS (www.wis-tns.org, AWS eu-west-1) sits behind an AWS load balancer
+  whose firewall answers 403 with its own page ("server: awselb/2.0", the same page a request
+  without the tns_marker User-Agent gets) to many GitHub runner machines, by IP address:
+  2026-12-18 survey of the job logs ("Region:"/"Cloud:" in the job header) of 31 Ubuntu jobs
+  (Oct-Dec) plus the one CentOS 5 system-test job: Azure machines 18 refused, 10 served
+  (westus/westus2/westus3/westcentralus refused 11 of 12; centralus, eastus mixed), the
+  runners GitHub now places on AWS (us-east-1, us-west-2) 4 of 4 served. A job is refused
+  for all its requests or none, over hours (not rate limiting), the same runner image
+  version is both refused and served, and Ubuntu 24.04's curl (8.5.0, OpenSSL 3.0, HTTP/2
+  or 1.1) and the CentOS 5 container's curl both work from tau: the system and the curl do
+  not matter. The CentOS 5 run that downloaded the list (2026-12-17) just drew a served
+  machine (eastus2); it will be refused as often as Ubuntu. On GitHub a failed download is
+  therefore recorded as STANDALONEDBSCRIPT_TNS_UNAVAILABLE (informational). Never echo
+  TNS_ID/TNS_NAME or other secrets in test_vast.sh: GitHub masks secrets only in the
+  console log, not in the test_vast_full_output.log artifact that tee writes.
 - lib/set_good_march.sh decides about -march=native by compiling src/photocurve.c, which needs
   the GSL headers in lib/include AND src/vast_max_measurements_in_ram.h; that header is made by
   the set_vast_limits target, late in the build. So in a fresh tree the test fails: the first

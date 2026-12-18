@@ -2861,9 +2861,10 @@ fi # if [ "$GITHUB_ACTIONS" != "true" ];then
 # well within the TNS rate limit. Never print the credentials here: on GitHub Actions this
 # output is saved to an artifact file, where secrets are not masked.
 # On GitHub Actions a download that fails or is refused is recorded under an informational
-# code (in December 2026 TNS answered 403 to the Ubuntu runner, while the same credentials
-# worked from the CentOS 5 container); elsewhere it is a failure. A list that downloads
-# but does not parse is a failure everywhere.
+# code; elsewhere it is a failure. The firewall in front of TNS answers 403 to about two
+# thirds of the Azure machines GitHub runs jobs on (it goes by the machine's IP address,
+# not by the system or the curl in use; checked on 32 jobs in Oct-Dec 2026). A list that
+# downloads but does not parse is a failure everywhere.
 if [ -n "$TNS_ID" ] && [ -n "$TNS_NAME" ];then
  THIS_TEST_START_UNIXSEC=$(date +%s)
  TEST_PASSED=1
