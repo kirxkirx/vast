@@ -586,10 +586,11 @@ Checking:
 - The plane-fit stage of correct_measured_positions() consumes stars[].d_ra/d_dec cached at
   match time; any code that changes measured positions afterwards must refresh those offsets
   or the old error field gets re-applied.
-- solve-field's --verify image re-tweak on dense wide fields scores log-odds ~0 and degenerates
-  into a many-minute blind quad search; identify.sh now wraps it in TIMEOUT 120 and
+- solve-field's --verify image re-tweak on dense wide fields scored log-odds ~0 and degenerated
+  into a many-minute blind quad search; it was wrapped in TIMEOUT 120 and
   solve_plate_with_UCAC5 exports VAST_SKIP_IMAGE_BASED_RETWEAK=1 for its own blind-solve path
-  (the refit supersedes the re-tweak there).
+  (the refit supersedes the re-tweak there). Since 2026-12-19 the re-tweak works on the star
+  list instead (see "Wide-field SIP re-tweak on the star list" below); the skip is unchanged.
 - identify.sh used to delete the input FITS during cleanup when the input already sits in the
   vast dir (the "local working copy" is the input itself); guarded with -ef checks. This was
   breaking the post-solve gettime() image-size read: 0 good stars, 0 UCAC5 matches.
@@ -966,7 +967,8 @@ Checking:
   star list - it verifies the solution against ALL index files and re-tweaks with the best one
   (176/179 stars of index-4113 here), 2-17 s. Now in util/identify.sh as
   star_list_verify_retweak(), run when the TAN-only guard fires, for local and remote results.
-  The image-based form (--fits-image) is slow and skipped under solve_plate_with_UCAC5.
+  Since 2026-12-19 it also replaces the image-based re-tweak for every wide-field solution
+  that has SIP (see "Wide-field SIP re-tweak on the star list" below).
 - The UCAC5 refit judges a candidate on the pairs made through the OLD solution; wrong pairs
   in the bad quadrant inflate the worst-region metric (69") even when the fit is 0.5" overall,
   so the refit was refused. src/solve_plate_with_UCAC5.c now rescues that case (overall RMS
@@ -981,6 +983,38 @@ Checking:
   make_outxyls_for_astrometric_calibration rejects every line), then
   lib/make_outxyls_for_astrometric_calibration cat out.xyls W H, then solve-field with the
   options from identify.sh; --out <base> keeps the input .wcs intact.
+
+## Wide-field SIP re-tweak on the star list, not the image (2026-12-19)
+- identify.sh used to run solve-field on the FITS image (Astrometry.net's own image2xy
+  extraction) after the star-list solve of every field > 5 deg, citing Dustin Lang's advice to
+  re-run --verify. The image was never the point: for a FITS input, solve-field verifies the WCS
+  it finds in the header by itself (augment-xylist.c try_verify), and the 2023 command (1528428d)
+  ran on the wcs_ image already carrying the solution, so it got --verify implicitly. A star
+  list carries no WCS, hence the explicit `--verify <wcs>` that the star-list form needs.
+- Astrometry.net (main, 2026-12) still fits the SIP with the stars of the ONE index that held the
+  matching quad (verify.c verify_hit, solver.c solver_tweak2; upstream issue #237, opened by the
+  maintainer in 2021, asks for a post-solve --verify). --verify runs verify+tune-up+tweak once per
+  in-range index and keeps the best; on TTU frames the winner is index-4110 with ~1430 matches.
+- Measured on 7 TTU (16 deg) and 2 STL (8 deg) frames against Tycho-2 (VT<11, epoch-propagated,
+  FLAGS==0 SExtractor centroids, median and 3x3-cell medians): hinted pass alone 3.7-16.7"
+  median (worst cell up to 25"), image re-tweak 0.8-5.4", star-list --verify 0.8-1.7"
+  (worst cell 1.0-2.0") in 1-5 s. Feeding image2xy's own list to the star-list --verify
+  reproduces the image result exactly. On STL 025 image2xy centroids are offset ~0.6 px from
+  SExtractor's over the whole frame (5.4" in VaST's centroid system), another reason to fit on
+  the SExtractor list. --no-remove-lines, --uniformize 0, 30000 stars: no effect. A FLAGS==0,
+  SNR>=10 list was 0.1-0.3" better (not adopted; same centroids fit and scored).
+- When verification fails on every index (Cas-04-Q2 TAN-only seed: log-odds ~0), solve-field
+  silently falls back to a blind quad search; solve-field has no verify-only option. Tell the
+  two apart by the output header: a verification solution has a zero-filled match, "COMMENT
+  stars: 0,0,0,0" and "COMMENT quads tried: 0"; the fallback lists quad stars and quads tried.
+  The console "--> log-odds" line is the pre-tune-up value - not a usable acceptance signal.
+- identify.sh now runs star_list_verify_retweak(..., verified_only) on SIP seeds > 5 deg and
+  installs the result with VAST004 verify_retweak; TAN-only seeds go to the existing guard
+  (whose repair still accepts a fallback). Study scripts, results and two Codex reviews:
+  /home/kirx/vast_handoff/sip_verify_plan/. Not done yet: dropping the skip in
+  solve_plate_with_UCAC5 (measure with the order-2 retry and solve_plate_with_best_sip_order.sh),
+  the same re-tweak for every wide field on the plate-solve server (process_sextractor_list.py
+  gates it on missing SIP), and the upstream suggestions.
 
 ## Run verdicts for the manual monitoring modes; frame-level forced photometry checks (2026-10-02)
 - Case: GK Per got clearly wrong upper limits from Per-02-Q1b1x1 frames 0111/0112 of
@@ -1288,10 +1322,12 @@ Checking:
   1a8c12b2 adds a local small-radius repair of remote TAN-only results. Neither
   VAST_SKIP_SMALL_RADIUS_RESOLVE nor VAST_SKIP_IMAGE_BASED_RETWEAK alone emulates
   a client without local Astrometry.net.
-- The 120-second image-based verify cost occurs in direct identify.sh calls,
-  including the factory's initial parallel calibration; solve_plate_with_UCAC5
-  skips it by default. --verify can fall through to a blind search after failed
-  verification. The targeted TAN-only guard runs after that image-based pass.
+- The general wide-field re-tweak runs in direct identify.sh calls, including the
+  factory's initial parallel calibration; solve_plate_with_UCAC5 skips it by
+  default. --verify can fall through to a blind search after failed verification
+  (the general re-tweak rejects that result, the TAN-only repair does not). The
+  targeted TAN-only guard runs after the general re-tweak, which leaves TAN-only
+  solutions to it.
 - Installed Astrometry.net writes post-tweak LOGODDS/NMATCH to .match and support
   positions/weights to .corr. These are useful for investigating weak order-2
   re-tweaks; the current helper deletes them before judging success. Do not use
@@ -1364,8 +1400,9 @@ Checking:
   first. UCAC5 refinement is separate and retains its existing controls.
   VAST_LOCAL_ASTROMETRY_REPAIR_TIMEOUT defaults to 360 seconds, shared across
   star-list repairs/escalations, with each solver capped at 120 wall/CPU seconds.
-  The retained image diagnostic has its own 120-second cap. It is documented
-  as redundant for TAN-only frames; VAST_SKIP_IMAGE_BASED_RETWEAK=1 still skips it.
+  The image diagnostic was replaced on 2026-12-19 by the star-list re-tweak,
+  which shares this budget; VAST_SKIP_VERIFY_RETWEAK=1 (or the old name
+  VAST_SKIP_IMAGE_BASED_RETWEAK=1) skips it.
 - SIP refits stage a full image copy and regenerated .wcscat before updating
   stars[]. A hard link holds the original image for checked rollback. An
   unrecoverable rollback returns failure and retains the original for recovery.

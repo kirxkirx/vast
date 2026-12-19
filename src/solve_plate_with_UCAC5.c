@@ -417,11 +417,16 @@ int blind_plate_solve_with_astrometry_net( char *fits_image_filename, double app
  char cmdstr[2 * FILENAME_LENGTH + VAST_PATH_MAX];
  char path_to_vast_string[VAST_PATH_MAX];
  get_path_to_vast( path_to_vast_string );
- // Skip the solve-field --verify image-based re-tweak in identify.sh
- // (unless the user explicitly set the knob): in this code path the
- // UCAC5-based SIP refit runs right after the solve and supersedes the
- // re-tweak, which on dense wide fields tends to degenerate into a
- // many-minute blind index search anyway.
+ // Skip the wide-field solve-field --verify re-tweak in identify.sh (unless
+ // the user explicitly set the knob): in this code path the UCAC5-based SIP
+ // refit runs right after the solve. The skip dates from the image-based
+ // form of the re-tweak, which on dense wide fields could spend its whole
+ // 120 s limit; since 2026-12 the re-tweak works on the star list in
+ // seconds, and dropping this skip (so that the refit starts from a better
+ // solution) is to be measured separately, together with the factory's
+ // order-2 retry and util/solve_plate_with_best_sip_order.sh.
+ // VAST_SKIP_IMAGE_BASED_RETWEAK is the old name of VAST_SKIP_VERIFY_RETWEAK,
+ // still honoured by identify.sh.
  setenv( "VAST_SKIP_IMAGE_BASED_RETWEAK", "1", 0 );
  sprintf( cmdstr, "%sutil/wcs_image_calibration.sh %s %.1lf", path_to_vast_string, fits_image_filename, approximate_field_of_view_arcmin );
  fprintf( stderr, "Trying to blindly solve the plate (local solve-field or remote server)...\n%s\n", cmdstr );

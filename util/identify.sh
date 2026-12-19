@@ -407,19 +407,35 @@ function install_astrometry_wcs {
 # working on the star list rather than on the image.
 #
 # solve-field fits its SIP distortion polynomial using only the stars of the
-# index file that contained the matching quad. On a wide field that quad is
+# index file that contained the matching quad (still so in Astrometry.net
+# main as of 2026-12, see its open issue #237). On a wide field that quad is
 # often found in one of the coarse index files (index-4116 and up), which
-# hold only a few dozen stars within the frame. When too few of them verify,
-# the fit gives up ("fit-wcs.c: fit_sip_wcs: Too few correspondences for the
-# SIP order specified") and solve-field quietly keeps a rigid TAN solution
-# anchored at the matched quad: accurate there, tens of arcseconds off at the
-# far corners of the frame. The remedy is the one Dustin Lang describes
-# (quoted at the image-based re-tweak below): re-run solve-field with
-# --verify on that solution, so it first verifies the
-# solution against every index file and re-fits the polynomial with the
-# stars of the best-verifying index, which is a far denser one. Done on the
-# star list this takes seconds, while the image-based form has to extract
-# sources from the whole image first.
+# hold only a few dozen stars within the frame. With a handful of them the
+# polynomial is poorly constrained: 4-17 arcsec median and up to 25 arcsec
+# in the corners against Tycho-2 on 16 deg TTU and 8 deg STL frames. When
+# too few of them verify, the fit gives up ("fit-wcs.c: fit_sip_wcs: Too few
+# correspondences for the SIP order specified") and solve-field quietly keeps
+# a rigid TAN solution anchored at the matched quad: accurate there, tens of
+# arcseconds off at the far corners of the frame. The remedy is the one
+# Dustin Lang describes (https://groups.google.com/g/astrometry/c/1Pw6WjGmJD8):
+# "if you re-run solve-field using the --verify option on the wcs file you
+# get, it will then check that WCS file against ALL the index files, and tune
+# up the best one". The best-verifying index is a far denser one (index-4110,
+# ~1400 matched stars on a TTU frame), and the result was 0.7-1.7 arcsec
+# median, 1.0-2.0 arcsec in the worst corner, in 1-5 seconds.
+# Until 2026-12 VaST did this by running solve-field on the FITS image that
+# already carried the solution: for a FITS image solve-field verifies the
+# WCS it finds in the header by itself (augment-xylist.c, try_verify), which
+# made the image look necessary. It is not: it only adds Astrometry.net's own
+# source extraction, whose centroids can be offset from SExtractor's (by 0.6
+# pixel over a whole STL frame) while VaST measures every position with
+# SExtractor. Explicit --verify on the SExtractor star list is as good or
+# better on every frame tested, and much faster.
+# When verification fails on every index (a solution too far off, like a
+# TAN-only one), solve-field silently falls back to an ordinary blind quad
+# search and may return a solution from a coarse index again. The
+# "verified_only" mode rejects such a result: a verification solution has no
+# quad behind it, so its header says "stars: 0,0,0,0" and "quads tried: 0".
 # Test case: NMW-TexasTech Cas-04-Q2b1x1 frame 0094 of 2026-09-30. The quad
 # came from index-4116 with 8 of its 26 stars verified (5 correspondences
 # where the tweak needed 6), and the remote plate-solve server returned the
@@ -429,12 +445,14 @@ function install_astrometry_wcs {
 # $1 - the star list (xyls) the solution was made from
 # $2 - solve-field WCS header file holding the solution to re-tweak
 # $3 - name for the output WCS header file (must end with .wcs)
+# $4 - optional: "verified_only" also rejects a blind-search fallback result
 # Returns 0 if $3 was written and carries a SIP polynomial, 1 otherwise.
 function star_list_verify_retweak {
  local VERIFY_XYLS="$1"
  local VERIFY_INPUT_WCS="$2"
  local VERIFY_OUTPUT_WCS="$3"
- local VERIFY_OUTBASE VERIFY_IMAGE_SIZE VERIFY_DIR VERIFY_SECONDS VERIFY_STATUS
+ local VERIFY_MODE="$4"
+ local VERIFY_OUTBASE VERIFY_IMAGE_SIZE VERIFY_DIR VERIFY_SECONDS VERIFY_STATUS VERIFY_PROVENANCE
  [ ! -d "$VERIFY_OUTPUT_WCS" ] || return 1
  if [ "$VAST_SKIP_LOCAL_ASTROMETRY_REPAIR" = "1" ];then
   echo "star_list_verify_retweak(): disabled by VAST_SKIP_LOCAL_ASTROMETRY_REPAIR=1"
@@ -456,17 +474,26 @@ function star_list_verify_retweak {
  VERIFY_DIR=$(cd "$VERIFY_DIR" && pwd) || return 1
  VERIFY_OUTBASE="$VERIFY_DIR/solution"
  echo "Re-tweaking the solution against all the index files using the star list: solve-field --verify $VERIFY_INPUT_WCS --tweak-order $VAST_TWEAK_ORDER"
- # The 120 s timeout is the same as for the image-based re-tweak below: when
+ # The timeout (at most 120 s, see astrometry_repair_seconds_left()): when
  # the verification scores badly, solve-field falls back to a blind quad
  # search that may take many minutes, and a failed re-tweak costs nothing.
  VERIFY_STATUS=0
  $TIMEOUT_COMMAND "$VERIFY_SECONDS" solve-field "$VERIFY_XYLS" $VERIFY_IMAGE_SIZE --verify "$VERIFY_INPUT_WCS" --objs 10000 --tweak-order "$VAST_TWEAK_ORDER" --cpulimit "$VERIFY_SECONDS" --cancel "$VERIFY_DIR/cancel" --overwrite --no-plots --x-column X_IMAGE --y-column Y_IMAGE --sort-column FLUX_APER --dir "$VERIFY_DIR" --out solution || VERIFY_STATUS=$?
  if [ "$VERIFY_STATUS" -eq 0 ] && [ -s "$VERIFY_OUTBASE.solved" ] && astrometry_wcs_is_valid "$VERIFY_OUTBASE.wcs" sip ;then
-  log_astrometry_repair_strength "$VERIFY_OUTBASE.wcs" verify
-  if mv -f "$VERIFY_OUTBASE.wcs" "$VERIFY_OUTPUT_WCS" ;then
-   rm -rf "$VERIFY_DIR"
-   echo "The star-list re-tweak produced a structurally valid SIP solution"
-   return 0
+  # A solution found by the verification has no quad behind it: solve-field
+  # writes "stars: 0,0,0,0" and "quads tried: 0" in its header (a zero-filled
+  # match, solver.c solver_verify_sip_wcs()), while a blind-search fallback
+  # lists its quad stars and the number of quads tried.
+  VERIFY_PROVENANCE=$("$VAST_PATH"util/listhead "$VERIFY_OUTBASE.wcs" 2>/dev/null | awk '/^COMMENT +stars: +0,0,0,0 *$/ {s=1} /^COMMENT +quads tried: +0 *$/ {q=1} END {print s+q}') || VERIFY_PROVENANCE=0
+  if [ "$VERIFY_MODE" = "verified_only" ] && [ "$VERIFY_PROVENANCE" != "2" ];then
+   echo "The verification failed on every index file and solve-field fell back to a blind quad search; its result is not used as a re-tweak"
+  else
+   log_astrometry_repair_strength "$VERIFY_OUTBASE.wcs" verify
+   if mv -f "$VERIFY_OUTBASE.wcs" "$VERIFY_OUTPUT_WCS" ;then
+    rm -rf "$VERIFY_DIR"
+    echo "The star-list re-tweak produced a structurally valid SIP solution"
+    return 0
+   fi
   fi
  fi
  echo "The star-list re-tweak did not produce a usable SIP solution (solver status $VERIFY_STATUS)"
@@ -1307,72 +1334,38 @@ fi
      fi
      ERROR_STATUS=0
     fi
-    # Keep the image-based diagnostic as a separate optional attempt.
+    # Re-tweak a wide-field solution against ALL the index files with the
+    # star list (see star_list_verify_retweak() for why). The hinted pass
+    # above fits the SIP polynomial with the stars of the one index that held
+    # the matching quad, often a coarse one: 4-17 arcsec median errors on
+    # 16 deg TTU and 8 deg STL frames, 0.7-1.7 arcsec after this re-tweak.
+    # Until 2026-12 this step ran solve-field on the FITS image instead (with
+    # Astrometry.net's own source extraction); the star list does as well or
+    # better, in seconds instead of up to 120 s.
+    # Only a solution that already has a SIP polynomial is re-tweaked here,
+    # and only a result of the verification itself is accepted
+    # ("verified_only"): a TAN-only solution is left to the
+    # silently-failed-tweak guard below, whose repair keeps its own rescue
+    # policy, and a failed re-tweak keeps the solution installed above.
+    # VAST_SKIP_VERIFY_RETWEAK=1 (or its old name VAST_SKIP_IMAGE_BASED_RETWEAK=1,
+    # which util/solve_plate_with_UCAC5 sets for its own blind solves) skips
+    # this step; VAST_SKIP_LOCAL_ASTROMETRY_REPAIR=1 skips it too.
     if [ -s "wcs_$BASENAME_FITSFILE" ];then
-     ############
-     ############
-     # An absolute desperate move to get reliable astrometry with very wide-field images like STL
-     # Just run solve-field on the _image_
-     #
-     # As Dustin Lang explains here https://groups.google.com/g/astrometry/c/1Pw6WjGmJD8
-     # "At the moment, it "tweaks" using only the stars in the index containing the matching quad. 
-     #  This means that for large quads (large in the image), there are few stars so the tweak might not be very good. 
-     #  However, if you re-run solve-field using the "--verify" option on the wcs file you get, it will then check that WCS file against ALL the index files,
-     # and tune up the best one.  Doing that can often produce improved results."
-     #
-     #TEST=$(echo "$FOV_MAJORAXIS_DEG" | awk '{if ( $1 > 10.0 ) print 1 ;else print 0 }')
      TEST=$(echo "$FOV_MAJORAXIS_DEG" | awk '{if ( $1 > 5.0 ) print 1 ;else print 0 }')
-     # VAST_SKIP_IMAGE_BASED_RETWEAK=1 skips the solve-field --verify re-tweak
-     # below (used for experiments with alternative SIP refinement schemes;
-     # on some very dense fields the verification scores near zero and the
-     # step degenerates into a many-minute blind index search)
-     # For TAN-only fields this diagnostic is now redundant with the
-     # star-list repair below. It is intentionally retained for comparison;
-     # --verify can fall back to quad search and still consume 120 seconds.
-     if [ "$VAST_SKIP_IMAGE_BASED_RETWEAK" = "1" ] || [ "$VAST_SKIP_LOCAL_ASTROMETRY_REPAIR" = "1" ];then
+     if [ "$VAST_SKIP_VERIFY_RETWEAK" = "1" ] || [ "$VAST_SKIP_IMAGE_BASED_RETWEAK" = "1" ] || [ "$VAST_SKIP_LOCAL_ASTROMETRY_REPAIR" = "1" ];then
       TEST=0
      fi
-     if [ $TEST -eq 1 ];then
-      #if fasle ;then
-      echo "The field of view is large: we'll try to run Astromety.net code on the image itself rather than a star list"
-      AN_WORKDIR=$(mktemp -d "out$$_image_verify.XXXXXX") || exit 1
-      AN_WORKDIR=$(cd "$AN_WORKDIR" && pwd) || exit 1
-      AN_WCS_BASE="$AN_WORKDIR/solution"
-      AN_NEW_FITS_WITH_UPDATED_WCS="$AN_WCS_BASE".new
-      # Legacy "fresh solve" form. solve-field auto-verifies because
-      # wcs_"$BASENAME_FITSFILE" already carries iter 2's WCS, but the
-      # auto-verify behaviour is implicit and the command is also free to
-      # fall back to a quad-match search if anything trips the verify step.
-      # Kept commented out so the previous behaviour is recoverable.
-      #echo wcs_"$BASENAME_FITSFILE" | solve-field --files-on-stdin --fits-image --overwrite --no-plots --corr none --index-xyls none --match none --rdls none --solved none  --nsigma 10  --tweak-order 3
-      # Explicit --verify form, in line with Dustin Lang's recommendation
-      # quoted above: use iter 2's WCS file as the starting point,
-      # verify against all index files first, and
-      # re-tweak SIP using stars matched to the best-verifying index.
-      # The 120 sec timeout guards against the failure mode where the
-      # verification scores near-zero log-odds on a dense field and
-      # solve-field falls back to a many-minute blind quad search; if the
-      # re-tweak is killed we keep the iteration 2 WCS, and the UCAC5-based
-      # SIP refit in util/solve_plate_with_UCAC5 will fix the distortion
-      # terms downstream.
-      echo wcs_"$BASENAME_FITSFILE" | $TIMEOUT_COMMAND 120 solve-field --files-on-stdin --fits-image --verify out$$.wcs --cpulimit 120 --dir "$AN_WORKDIR" --out solution --cancel "$AN_WORKDIR/cancel" --overwrite --no-plots --corr none --index-xyls none --match none --rdls none --solved none  --nsigma 10  --tweak-order "$VAST_TWEAK_ORDER"
-      AN_VERIFY_STATUS=$?
-      if [ "$AN_VERIFY_STATUS" -eq 0 ];then
-       # if there is an output file - replace the original with it
-       if astrometry_wcs_is_valid "$AN_NEW_FITS_WITH_UPDATED_WCS" ;then
-        if ! mv -v "$AN_NEW_FITS_WITH_UPDATED_WCS" "wcs_$BASENAME_FITSFILE" ;then
-         echo "WARNING: could not install the image-based re-tweak; keeping the previous WCS"
-        fi
-       fi
-      fi # if [ $? -eq 0 ];then
-      if [ "$AN_VERIFY_STATUS" -eq 0 ];then
-       rm -rf "$AN_WORKDIR"
-      else
-       touch "$AN_WORKDIR/cancel"
-       echo "Cancelled image diagnostic work files retained in $AN_WORKDIR"
-      fi
+     if [ "$TEST" -eq 1 ] && [ "$("$VAST_PATH"util/listhead out$$.wcs 2>/dev/null | grep -c '^A_ORDER')" -eq 0 ];then
+      TEST=0
      fi
-     ############
+     if [ "$TEST" -eq 1 ];then
+      if start_astrometry_repair_budget && star_list_verify_retweak out$$.xyls out$$.wcs out$$_verify.wcs verified_only && install_astrometry_wcs out$$_verify.wcs "$FITSFILE" "wcs_$BASENAME_FITSFILE" verify_retweak ;then
+       echo "Installed the star-list re-tweak of the wide-field solution"
+      else
+       echo "Keeping the wide-field solution without the star-list re-tweak"
+      fi
+      rm -f out$$_verify.wcs
+     fi
     fi
     # Silently-failed-tweak guard: when solve-field matches only a marginal
     # quad (few verified index stars clustered in one spot), the SIP tweak

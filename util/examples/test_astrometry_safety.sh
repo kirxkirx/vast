@@ -127,6 +127,37 @@ for helper in star_list_verify_retweak small_radius_hinted_resolve ;do
   N_CASES=$((N_CASES+1))
  done
 done
+# "verified_only" accepts only a solution found by the --verify loop itself:
+# its zero-filled match leaves "stars: 0,0,0,0" and "quads tried: 0" in the
+# header, while a blind quad search that solve-field falls back to when
+# verification fails lists its quad stars and quads tried. A header without
+# these cards is rejected too.
+export PROBE_EXIT=0 PROBE_PARTIAL=0 PROBE_MV_FAIL=0
+for case_name in verified blind_fallback no_provenance ;do
+ case "$case_name" in
+  verified) PROVENANCE_CARDS=('COMMENT stars: 0,0,0,0' 'COMMENT field: 0,0,0,0' 'COMMENT quads tried: 0') ;;
+  blind_fallback) PROVENANCE_CARDS=('COMMENT stars: 11448,5949,11443,0' 'COMMENT field: 9,19,4,0' 'COMMENT quads tried: 654') ;;
+  no_provenance) PROVENANCE_CARDS=('COMMENT nfield: 10000') ;;
+ esac
+ printf '%-80s' 'SIMPLE  =                    T' 'BITPIX  =                    8' 'NAXIS   =                    0' 'EXTEND  =                    T' \
+  "CTYPE1  = 'RA---TAN-SIP'" "CTYPE2  = 'DEC--TAN-SIP'" \
+  'CRVAL1  =                270.0' 'CRVAL2  =                 31.0' 'CRPIX1  =                 32.0' 'CRPIX2  =                 32.0' \
+  'CD1_1   =    -0.001666666666667' 'CD1_2   =                  0.0' 'CD2_1   =                  0.0' 'CD2_2   =     0.001666666666667' \
+  'A_ORDER =                    2' 'B_ORDER =                    2' 'A_2_0   =                 1e-8' 'B_0_2   =                -1e-8' \
+  'COMMENT log odds: 1575.11' 'COMMENT nmatch: 196' "${PROVENANCE_CARDS[@]}" 'HISTORY failure-path test fixture' 'END' > trial.wcs
+ pad_header trial.wcs
+ PROBE_HEADER="$TEST_DIR/trial.wcs"
+ printf 'previous result\n' > output.wcs
+ status=0
+ star_list_verify_retweak input.xyls good.wcs output.wcs verified_only > case.log 2>&1 || status=$?
+ if [ "$case_name" = verified ];then
+  if [ "$status" -ne 0 ] || ! astrometry_wcs_is_valid output.wcs sip ;then cat case.log; fail "verified_only rejected a verification result"; fi
+ else
+  [ "$status" -ne 0 ] || fail "verified_only accepted $case_name"
+  grep -qx 'previous result' output.wcs || fail "verified_only overwrote the fallback on $case_name"
+ fi
+ N_CASES=$((N_CASES+1))
+done
 export PROBE_EXIT=0 PROBE_PARTIAL=0 PROBE_MV_FAIL=0 PROBE_HEADER="$TEST_DIR/good.wcs"
 : > "$SOLVER_CALLS"
 export VAST_SKIP_LOCAL_ASTROMETRY_REPAIR=1
@@ -285,7 +316,7 @@ N_CASES=$((N_CASES+1))
 # invoking the identify.sh main program or contacting a remote server.
 awk '
  /^    SECOND_SOLVE_STATUS=/ {copy=1}
- copy && /^    # Keep the image-based diagnostic/ {found=1; exit}
+ copy && /^    # Re-tweak a wide-field solution against ALL the index files with the/ {found=1; exit}
  copy {print}
  END {if (!found) exit 1}
 ' "$REPO/util/identify.sh" > second_pass.sh
