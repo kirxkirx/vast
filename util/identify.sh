@@ -412,7 +412,7 @@ function install_astrometry_wcs {
 # often found in one of the coarse index files (index-4116 and up), which
 # hold only a few dozen stars within the frame. With a handful of them the
 # polynomial is poorly constrained: 4-17 arcsec median and up to 25 arcsec
-# in the corners against Tycho-2 on 16 deg TTU and 8 deg STL frames. When
+# in the corners against Tycho-2 on 16 deg TTU and STL frames. When
 # too few of them verify, the fit gives up ("fit-wcs.c: fit_sip_wcs: Too few
 # correspondences for the SIP order specified") and solve-field quietly keeps
 # a rigid TAN solution anchored at the matched quad: accurate there, tens of
@@ -427,8 +427,8 @@ function install_astrometry_wcs {
 # already carried the solution: for a FITS image solve-field verifies the
 # WCS it finds in the header by itself (augment-xylist.c, try_verify), which
 # made the image look necessary. It is not: it only adds Astrometry.net's own
-# source extraction, whose centroids can be offset from SExtractor's (by 0.6
-# pixel over a whole STL frame) while VaST measures every position with
+# source extraction, whose centroids can be offset from SExtractor's (by 0.4
+# pixel in X over a whole STL frame) while VaST measures every position with
 # SExtractor. Explicit --verify on the SExtractor star list is as good or
 # better on every frame tested, and much faster.
 # When verification fails on every index (a solution too far off, like a
@@ -1338,7 +1338,7 @@ fi
     # star list (see star_list_verify_retweak() for why). The hinted pass
     # above fits the SIP polynomial with the stars of the one index that held
     # the matching quad, often a coarse one: 4-17 arcsec median errors on
-    # 16 deg TTU and 8 deg STL frames, 0.7-1.7 arcsec after this re-tweak.
+    # 16 deg TTU and STL frames, 0.7-1.7 arcsec after this re-tweak.
     # Until 2026-12 this step ran solve-field on the FITS image instead (with
     # Astrometry.net's own source extraction); the star list does as well or
     # better, in seconds instead of up to 120 s.

@@ -995,11 +995,11 @@ Checking:
   matching quad (verify.c verify_hit, solver.c solver_tweak2; upstream issue #237, opened by the
   maintainer in 2021, asks for a post-solve --verify). --verify runs verify+tune-up+tweak once per
   in-range index and keeps the best; on TTU frames the winner is index-4110 with ~1430 matches.
-- Measured on 7 TTU (16 deg) and 2 STL (8 deg) frames against Tycho-2 (VT<11, epoch-propagated,
+- Measured on 7 TTU (15.9x10.6 deg, 6"/pix) and 2 STL (15.6x10.4 deg, 14"/pix) frames against Tycho-2 (VT<11, epoch-propagated,
   FLAGS==0 SExtractor centroids, median and 3x3-cell medians): hinted pass alone 3.7-16.7"
   median (worst cell up to 25"), image re-tweak 0.8-5.4", star-list --verify 0.8-1.7"
   (worst cell 1.0-2.0") in 1-5 s. Feeding image2xy's own list to the star-list --verify
-  reproduces the image result exactly. On STL 025 image2xy centroids are offset ~0.6 px from
+  reproduces the image result exactly. On STL 025 image2xy centroids are offset 0.41 px in X from
   SExtractor's over the whole frame (5.4" in VaST's centroid system), another reason to fit on
   the SExtractor list. --no-remove-lines, --uniformize 0, 30000 stars: no effect. A FLAGS==0,
   SNR>=10 list was 0.1-0.3" better (not adopted; same centroids fit and scored).
