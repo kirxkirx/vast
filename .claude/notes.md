@@ -1032,7 +1032,7 @@ Checking:
   as good as A's or < 0.1 pix; all 25 cells need >= 20 pairs. Result: accepted on 10 of 94
   frames, never worse on held-out stars (sys RMS -0.04..-0.17"), the rest unchanged (<=0.004").
   User priority (2026-12-19): never worse; a tolerance floor would accept more (0.15" -> 20,
-  0.25" -> 35 frames) - not adopted, Codex also advised against it.
+  0.25" -> 35 frames) - user decided to keep the strict rule (1526786d), Codex agreed.
 - The referee pairs stars through A only (B is scored on the same identities, so a B that moves
   stars away is penalised, not excused); one-to-one pairs; isolated within 3 pix, G <= 13.5,
   catalog extracted to G 14.5. Catalog: local UCAC5, else Gaia DR2; the output must end with
