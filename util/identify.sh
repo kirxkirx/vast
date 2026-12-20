@@ -508,6 +508,186 @@ function star_list_verify_retweak {
  return 1
 }
 
+# Re-tweak a wide-field solution once more, with the unsaturated stars only, and
+# accept the result only if, against an independent star catalog, it is not
+# measurably worse anywhere on the image.
+#
+# star_list_verify_retweak() fits the SIP polynomial to every star of the list
+# that matches a star of the best-verifying index file, saturated ones included,
+# and the centroids of saturated stars are biased. Seeded with that re-tweak, a
+# second one on a list without them (SExtractor FLAGS bit 4) took the systematic
+# error of the solution (the RMS over a 5x5 grid of the median offset of held-out
+# Gaia DR2 stars, G 12.5-15.5, that cannot be in the Tycho-2-based index files)
+# down by 0.10 arcsec on average and the worst cell by 0.14 arcsec, 15 per cent,
+# on 34 wide-field NMW-TexasTech and NMW-STL frames (2026-12-19). The
+# unsaturated stars alone cannot replace the first re-tweak: from a poor start
+# (a TAN-only solution 10-22 arcsec off, NMW-TexasTech Cyg-02-Q1b1x1) they fail
+# to verify and solve-field falls back to a blind search, while the bright
+# saturated stars still anchor the verification.
+# The second re-tweak is not better everywhere: worse overall on some frames
+# (Mon-02-Q1b1x1, Com-01-Q2b1x1: by 0.05-0.09 arcsec), and on others better
+# overall but worse in one corner (Cas-02, Gem-03: by 0.3 arcsec). So it has a
+# referee, lib/astrometry/compare_two_plate_solutions: it measures both
+# solutions on the same unflagged stars against a local copy of UCAC5 (or else
+# Gaia DR2), which neither solution was fitted to, over the whole frame and cell
+# by cell, and accepts the second one only if it is not measurably worse
+# anywhere (see that program for the exact rules). That is strict: on 94 frames
+# (78 NMW-TexasTech, 6 NMW-STL, 10 NMW) it accepted the second re-tweak on 10;
+# on the 7 of them with enough held-out Gaia stars the systematic error went
+# down by 0.04-0.17 arcsec (0.10 on average) and the worst cell by 0.04-0.28
+# arcsec, none of the statistics got worse, and the other 84 frames kept their
+# solution unchanged (2026-12-19). Without a local catalog copy this step is
+# skipped. It takes 1-5 seconds, never more than VAST_UNSATURATED_RETWEAK_TIMEOUT
+# (default 60) seconds. It is disabled together with the first re-tweak
+# (VAST_SKIP_VERIFY_RETWEAK=1, VAST_SKIP_IMAGE_BASED_RETWEAK=1,
+# VAST_SKIP_LOCAL_ASTROMETRY_REPAIR=1) or alone with VAST_SKIP_UNSATURATED_RETWEAK=1.
+#
+# $1 - the star list without the saturated stars (xyls), see lib/make_outxyls_for_astrometric_calibration
+# $2 - the check-star list (x y) of the unflagged stars, written with it
+# $3 - solve-field WCS header file holding the solution to improve
+# $4 - name for the output WCS header file (must end with .wcs)
+# Returns 0 if $4 was written and is not worse than $3, 1 otherwise.
+function unsaturated_star_retweak {
+ local UNSAT_XYLS="$1"
+ local UNSAT_CHECK_STARS="$2"
+ local UNSAT_SOLUTION_WCS="$3"
+ local UNSAT_OUTPUT_WCS="$4"
+ local UNSAT_DIR UNSAT_IMAGE_SIZE UNSAT_WIDTH UNSAT_HEIGHT UNSAT_SCALE UNSAT_CENTER UNSAT_RADIUS_ARCSEC
+ local UNSAT_CATALOG_NAME UNSAT_CATALOG_DIR UNSAT_CATALOG_FOUND UNSAT_CATALOG_ROWS UNSAT_STATUS
+ local UNSAT_BUDGET UNSAT_DEADLINE UNSAT_SECONDS UNSAT_SOLUTION UNSAT_N_CHECK UNSAT_N UNSAT_MARKERS UNSAT_CENTER_LINE
+ # The catalog search stops at this many stars; a search that reaches it is incomplete
+ local UNSAT_CATALOG_MAX=3000000
+ [ ! -d "$UNSAT_OUTPUT_WCS" ] || return 1
+ if [ "$VAST_SKIP_UNSATURATED_RETWEAK" = "1" ] || [ "$VAST_SKIP_VERIFY_RETWEAK" = "1" ] || [ "$VAST_SKIP_IMAGE_BASED_RETWEAK" = "1" ] || [ "$VAST_SKIP_LOCAL_ASTROMETRY_REPAIR" = "1" ];then
+  echo "unsaturated_star_retweak(): disabled"
+  return 1
+ fi
+ if [ ! -s "$UNSAT_XYLS" ] || [ ! -s "$UNSAT_CHECK_STARS" ] || [ ! -s "$UNSAT_SOLUTION_WCS" ];then
+  echo "unsaturated_star_retweak(): the unsaturated star list, the check-star list or the solution is missing"
+  return 1
+ fi
+ if [ ! -x "$VAST_PATH"lib/astrometry/compare_two_plate_solutions ] || [ ! -x "$VAST_PATH"lib/catalogs/local_star_catalog ] || [ ! -x "$VAST_PATH"lib/bin/xy2sky ] || [ ! -x "$VAST_PATH"lib/bin/sky2xy ];then
+  echo "unsaturated_star_retweak(): the programs to judge the result are missing"
+  return 1
+ fi
+ # One deadline for all of this step, never later than that of the repairs. The
+ # local copy of ASTROMETRY_REPAIR_DEADLINE is what astrometry_repair_seconds_left()
+ # sees, here and in the nested star_list_verify_retweak().
+ UNSAT_BUDGET=${VAST_UNSATURATED_RETWEAK_TIMEOUT:-60}
+ case "$UNSAT_BUDGET" in ''|*[!0-9]*) echo "Invalid VAST_UNSATURATED_RETWEAK_TIMEOUT"; return 1 ;; esac
+ if [ "${#UNSAT_BUDGET}" -gt 5 ] || [ "$UNSAT_BUDGET" -lt 1 ];then
+  echo "VAST_UNSATURATED_RETWEAK_TIMEOUT must be 1..99999 seconds"
+  return 1
+ fi
+ UNSAT_DEADLINE=$(( $(date +%s) + 10#$UNSAT_BUDGET ))
+ if [ -n "$ASTROMETRY_REPAIR_DEADLINE" ] && [ "$ASTROMETRY_REPAIR_DEADLINE" -lt "$UNSAT_DEADLINE" ];then
+  UNSAT_DEADLINE="$ASTROMETRY_REPAIR_DEADLINE"
+ fi
+ local ASTROMETRY_REPAIR_DEADLINE="$UNSAT_DEADLINE"
+ astrometry_repair_seconds_left > /dev/null || return 1
+ UNSAT_IMAGE_SIZE=$("$VAST_PATH"lib/astrometry/get_image_dimentions "$FITSFILE") || return 1
+ UNSAT_WIDTH=$(echo "$UNSAT_IMAGE_SIZE" | awk '{print $2}')
+ UNSAT_HEIGHT=$(echo "$UNSAT_IMAGE_SIZE" | awk '{print $4}')
+ # the pixel scale at the reference point, from the CD matrix (FITS allows D exponents)
+ UNSAT_SCALE=$("$VAST_PATH"util/listhead "$UNSAT_SOLUTION_WCS" 2>/dev/null | awk '/^CD[12]_[12] *=/ {
+  key=$1; sub(/=.*/, "", key); value=$0; sub(/^[^=]*= */, "", value); sub(/ *\/.*/, "", value)
+  gsub(/[\047 ]/, "", value); gsub(/[dD]/, "E", value); v[key]=value+0 }
+  END {det=v["CD1_1"]*v["CD2_2"]-v["CD1_2"]*v["CD2_1"]; if (det<0) det=-det; if (det>0) printf "%f", sqrt(det)*3600.0}')
+ UNSAT_SECONDS=$(astrometry_repair_seconds_left) || return 1
+ UNSAT_CENTER_LINE=$($TIMEOUT_COMMAND "$UNSAT_SECONDS" "$VAST_PATH"lib/bin/xy2sky -d -n 9 "$UNSAT_SOLUTION_WCS" "$(echo "$UNSAT_WIDTH" | awk '{printf "%.1f", $1/2.0}')" "$(echo "$UNSAT_HEIGHT" | awk '{printf "%.1f", $1/2.0}')" 2>/dev/null) || return 1
+ UNSAT_CENTER=$(echo "$UNSAT_CENTER_LINE" | awk 'NF >= 2 {print $1" "$2; exit}')
+ if [ -z "$UNSAT_WIDTH" ] || [ -z "$UNSAT_HEIGHT" ] || [ -z "$UNSAT_SCALE" ] || [ -z "$UNSAT_CENTER" ];then
+  echo "unsaturated_star_retweak(): cannot read the image size, pixel scale or centre of the solution $UNSAT_SOLUTION_WCS"
+  return 1
+ fi
+ # the half-diagonal of the frame, with room for the distortion
+ UNSAT_RADIUS_ARCSEC=$(echo "$UNSAT_WIDTH $UNSAT_HEIGHT $UNSAT_SCALE" | awk '{printf "%.1f", sqrt($1*$1+$2*$2)/2.0*$3*1.05+600.0}')
+ UNSAT_DIR=$(mktemp -d "${UNSAT_OUTPUT_WCS%.wcs}.unsaturated.XXXXXX") || return 1
+ UNSAT_DIR=$(cd "$UNSAT_DIR" && pwd) || return 1
+ # The reference catalog, from the area of the frame: UCAC5, or Gaia DR2 when
+ # there is no local UCAC5 or it gives no complete result. One magnitude deeper
+ # than the stars compare_two_plate_solutions pairs (PAIR_MAG_LIMIT 13.5): the
+ # fainter ones count as neighbours that make a star unsafe to pair.
+ UNSAT_CATALOG_FOUND=0
+ for UNSAT_CATALOG_NAME in ucac5 gaia_dr2 ;do
+  UNSAT_CATALOG_DIR="$VAST_PATH"lib/catalogs/"$UNSAT_CATALOG_NAME"
+  [ -d "$UNSAT_CATALOG_DIR" ] || continue
+  UNSAT_SECONDS=$(astrometry_repair_seconds_left) || break
+  # The output must end with the #END# line and hold enough stars, and fewer than
+  # the limit; compare_two_plate_solutions then checks every line of it.
+  # shellcheck disable=SC2016 # an awk program behind the timeout command
+  if $TIMEOUT_COMMAND "$UNSAT_SECONDS" "$VAST_PATH"lib/catalogs/local_star_catalog search -cat="$UNSAT_CATALOG_NAME:$UNSAT_CATALOG_DIR" -c="$UNSAT_CENTER" -c.rs="$UNSAT_RADIUS_ARCSEC" -out.max="$UNSAT_CATALOG_MAX" Gmag=0..14.5 > "$UNSAT_DIR/catalog.txt" 2> /dev/null &&
+   UNSAT_SECONDS=$(astrometry_repair_seconds_left) &&
+   UNSAT_CATALOG_ROWS=$($TIMEOUT_COMMAND "$UNSAT_SECONDS" awk 'NF > 0 {last=$0} !/^#/ && NF >= 5 && $1 != "_r" {n++} END {if (last == "#END#") print n+0; else print -1}' "$UNSAT_DIR/catalog.txt") ;then
+   case "$UNSAT_CATALOG_ROWS" in ''|*[!0-9]*) UNSAT_CATALOG_ROWS=0 ;; esac
+   if [ "$UNSAT_CATALOG_ROWS" -ge 500 ] && [ "$UNSAT_CATALOG_ROWS" -lt "$UNSAT_CATALOG_MAX" ];then
+    UNSAT_CATALOG_FOUND=1
+    break
+   fi
+  fi
+ done
+ if [ "$UNSAT_CATALOG_FOUND" -ne 1 ];then
+  echo "unsaturated_star_retweak(): no complete result from a local copy of UCAC5 or Gaia DR2 in ${VAST_PATH}lib/catalogs to judge the result - skipping it"
+  rm -rf "$UNSAT_DIR"
+  return 1
+ fi
+ echo "Re-tweaking the re-tweaked solution once more with the unsaturated stars only"
+ if ! star_list_verify_retweak "$UNSAT_XYLS" "$UNSAT_SOLUTION_WCS" "$UNSAT_DIR/unsaturated.wcs" verified_only ;then
+  # A timed-out verifier retains its cancellation marker; nothing else is kept.
+  rm -f "$UNSAT_DIR/catalog.txt"
+  if UNSAT_MARKERS=$(find "$UNSAT_DIR" -name cancel -print) && [ -z "$UNSAT_MARKERS" ];then
+   rm -rf "$UNSAT_DIR"
+  fi
+  return 1
+ fi
+ # The positions of the check stars and of a grid over the whole image (its
+ # edges and corners included) through both solutions, and the round trip of the
+ # grid through each inverse polynomial.
+ UNSAT_STATUS=0
+ awk -v w="$UNSAT_WIDTH" -v h="$UNSAT_HEIGHT" 'BEGIN {for (j=0; j<9; j++) for (i=0; i<9; i++) printf "%.3f %.3f\n", 1.0+(w-1.0)*i/8.0, 1.0+(h-1.0)*j/8.0}' > "$UNSAT_DIR/grid.txt" || UNSAT_STATUS=1
+ UNSAT_N_CHECK=$(awk 'NF > 0 {n++} END {print n+0}' "$UNSAT_CHECK_STARS") || UNSAT_STATUS=1
+ case "$UNSAT_N_CHECK" in ''|*[!0-9]*) UNSAT_STATUS=1 ;; esac
+ for UNSAT_SOLUTION in A B ;do
+  if [ "$UNSAT_SOLUTION" = A ];then
+   cp "$UNSAT_SOLUTION_WCS" "$UNSAT_DIR/solution_A.wcs" || UNSAT_STATUS=1
+  else
+   cp "$UNSAT_DIR/unsaturated.wcs" "$UNSAT_DIR/solution_B.wcs" || UNSAT_STATUS=1
+  fi
+  [ "$UNSAT_STATUS" -eq 0 ] || break
+  UNSAT_SECONDS=$(astrometry_repair_seconds_left) &&
+   $TIMEOUT_COMMAND "$UNSAT_SECONDS" "$VAST_PATH"lib/bin/xy2sky -d -n 9 "$UNSAT_DIR/solution_$UNSAT_SOLUTION.wcs" @"$UNSAT_CHECK_STARS" > "$UNSAT_DIR/stars_$UNSAT_SOLUTION.txt" 2> /dev/null &&
+   UNSAT_SECONDS=$(astrometry_repair_seconds_left) &&
+   $TIMEOUT_COMMAND "$UNSAT_SECONDS" "$VAST_PATH"lib/bin/xy2sky -d -n 9 "$UNSAT_DIR/solution_$UNSAT_SOLUTION.wcs" @"$UNSAT_DIR/grid.txt" > "$UNSAT_DIR/grid_$UNSAT_SOLUTION.txt" 2> /dev/null &&
+   awk '{print $1" "$2}' "$UNSAT_DIR/grid_$UNSAT_SOLUTION.txt" > "$UNSAT_DIR/grid_${UNSAT_SOLUTION}_radec.txt" &&
+   UNSAT_SECONDS=$(astrometry_repair_seconds_left) &&
+   $TIMEOUT_COMMAND "$UNSAT_SECONDS" "$VAST_PATH"lib/bin/sky2xy -j "$UNSAT_DIR/solution_$UNSAT_SOLUTION.wcs" @"$UNSAT_DIR/grid_${UNSAT_SOLUTION}_radec.txt" > "$UNSAT_DIR/grid_${UNSAT_SOLUTION}_inverse.txt" 2> /dev/null || UNSAT_STATUS=1
+  [ "$UNSAT_STATUS" -eq 0 ] || break
+  # one output line per input point; the counts are joined into one word so that
+  # a failed count cannot pass for a match
+  UNSAT_N=$(awk 'NF > 0 {n++} END {printf "%d", n+0}' "$UNSAT_DIR/stars_$UNSAT_SOLUTION.txt")_$(awk 'NF > 0 {n++} END {printf "%d", n+0}' "$UNSAT_DIR/grid_$UNSAT_SOLUTION.txt")_$(awk 'NF > 0 {n++} END {printf "%d", n+0}' "$UNSAT_DIR/grid_${UNSAT_SOLUTION}_inverse.txt")
+  if [ "$UNSAT_N" != "${UNSAT_N_CHECK}_81_81" ];then
+   echo "unsaturated_star_retweak(): incomplete position lists for solution $UNSAT_SOLUTION ($UNSAT_N points instead of ${UNSAT_N_CHECK}_81_81)"
+   UNSAT_STATUS=1
+   break
+  fi
+ done
+ if [ "$UNSAT_STATUS" -eq 0 ];then
+  UNSAT_SECONDS=$(astrometry_repair_seconds_left) &&
+   $TIMEOUT_COMMAND "$UNSAT_SECONDS" "$VAST_PATH"lib/astrometry/compare_two_plate_solutions "$UNSAT_DIR/catalog.txt" "$UNSAT_DIR/stars_A.txt" "$UNSAT_DIR/stars_B.txt" "$UNSAT_DIR/grid_A.txt" "$UNSAT_DIR/grid_B.txt" "$UNSAT_DIR/grid_A_inverse.txt" "$UNSAT_DIR/grid_B_inverse.txt" "$UNSAT_WIDTH" "$UNSAT_HEIGHT" "$UNSAT_SCALE" > "$UNSAT_DIR/compare.log" 2>&1 || UNSAT_STATUS=1
+  echo "Checking the two solutions on the unflagged stars against $UNSAT_CATALOG_NAME (A - the re-tweak, B - with the unsaturated stars only):"
+  [ -f "$UNSAT_DIR/compare.log" ] && cat "$UNSAT_DIR/compare.log"
+ fi
+ # accepted only with exit code 0 AND the verdict line, within the deadline
+ if [ "$UNSAT_STATUS" -eq 0 ] && grep -q '^VERDICT: B_NOT_WORSE$' "$UNSAT_DIR/compare.log" && astrometry_repair_seconds_left > /dev/null && mv -f "$UNSAT_DIR/unsaturated.wcs" "$UNSAT_OUTPUT_WCS" ;then
+  rm -rf "$UNSAT_DIR"
+  echo "The unsaturated-star re-tweak passed the overall, per-cell and WCS consistency checks - using it"
+  return 0
+ fi
+ rm -rf "$UNSAT_DIR"
+ echo "Keeping the re-tweak: the unsaturated-star re-tweak is worse in some part of the frame, or could not be judged"
+ return 1
+}
+
 # Re-solve a wide-field star list with the search restricted to a small
 # circle around the centre of an existing solution - the second repair of a
 # TAN-only solution (see the silently-failed-tweak guard below), tried when
@@ -685,6 +865,30 @@ function repair_tan_only_solution {
   return 0
  fi
  return 1
+}
+
+# Install a re-tweaked or repaired wide-field solution in wcs_$BASENAME_FITSFILE,
+# then replace it with its unsaturated-star re-tweak if unsaturated_star_retweak()
+# accepts that one. The solution as it is goes in first: the optional second
+# re-tweak never puts the installation of a solution already found at risk, and
+# a failure to install the second one leaves the first one in place.
+# $1 - solve-field WCS header file of the solution (must end with .wcs)
+# $2 - its VAST004 tag; "_unsaturated" is appended for the unsaturated-star re-tweak
+# $3 - the star list without the saturated stars (xyls)
+# $4 - the check-star list (x y)
+# Returns 0 if a solution was installed, 1 otherwise.
+function install_wide_field_solution {
+ local WIDE_SOLUTION_WCS="$1"
+ local WIDE_SOLUTION_TAG="$2"
+ local WIDE_UNSATURATED_WCS="${1%.wcs}_unsaturated.wcs"
+ install_astrometry_wcs "$WIDE_SOLUTION_WCS" "$FITSFILE" "wcs_$BASENAME_FITSFILE" "$WIDE_SOLUTION_TAG" || return 1
+ if unsaturated_star_retweak "$3" "$4" "$WIDE_SOLUTION_WCS" "$WIDE_UNSATURATED_WCS" ;then
+  if install_astrometry_wcs "$WIDE_UNSATURATED_WCS" "$FITSFILE" "wcs_$BASENAME_FITSFILE" "${WIDE_SOLUTION_TAG}_unsaturated" ;then
+   echo "Installed the unsaturated-star re-tweak in place of the re-tweak"
+  fi
+ fi
+ rm -f "$WIDE_UNSATURATED_WCS"
+ return 0
 }
 
 # A factory quality retry can start from valid but inaccurate SIP, not only
@@ -1159,7 +1363,14 @@ if [ ! -s "$WCS_IMAGE_NAME" ];then
  if [ -f "$CATALOG_NAME".apphot ];then
   CATALOG_NAME="$CATALOG_NAME".apphot
  fi
- "$VAST_PATH"lib/make_outxyls_for_astrometric_calibration "$CATALOG_NAME" out$$.xyls $("$VAST_PATH"lib/astrometry/get_image_dimentions $FITSFILE | awk '{print $2" "$4}')
+ # The unsaturated star list and the check-star list are for
+ # unsaturated_star_retweak(), written only when that step is enabled; the main
+ # list out$$.xyls is the same without them.
+ UNSATURATED_STAR_LISTS=()
+ if [ "$VAST_SKIP_UNSATURATED_RETWEAK" != "1" ] && [ "$VAST_SKIP_VERIFY_RETWEAK" != "1" ] && [ "$VAST_SKIP_IMAGE_BASED_RETWEAK" != "1" ] && [ "$VAST_SKIP_LOCAL_ASTROMETRY_REPAIR" != "1" ];then
+  UNSATURATED_STAR_LISTS=(out$$_unsaturated.xyls out$$_check_stars.txt)
+ fi
+ "$VAST_PATH"lib/make_outxyls_for_astrometric_calibration "$CATALOG_NAME" out$$.xyls $("$VAST_PATH"lib/astrometry/get_image_dimentions $FITSFILE | awk '{print $2" "$4}') "${UNSATURATED_STAR_LISTS[@]}"
  if [ $? -ne 0 ];then
   echo "ERROR running $VAST_PATH""lib/make_outxyls_for_astrometric_calibration!"
   exit 1
@@ -1189,7 +1400,7 @@ fi
   if install_small_radius_retry out$$.xyls "$VAST_ASTROMETRY_SMALL_RADIUS_SEED" "$FITSFILE" "$WCS_IMAGE_NAME" ;then
    ERROR_STATUS=0
   else
-   rm -f out$$.xyls
+   rm -f out$$.xyls out$$_unsaturated.xyls out$$_check_stars.txt
    echo "ERROR: the requested small-radius quality retry failed"
    exit 1
   fi
@@ -1359,7 +1570,9 @@ fi
       TEST=0
      fi
      if [ "$TEST" -eq 1 ];then
-      if start_astrometry_repair_budget && star_list_verify_retweak out$$.xyls out$$.wcs out$$_verify.wcs verified_only && install_astrometry_wcs out$$_verify.wcs "$FITSFILE" "wcs_$BASENAME_FITSFILE" verify_retweak ;then
+      # install_wide_field_solution() also tries the unsaturated-star
+      # re-tweak, see unsaturated_star_retweak()
+      if start_astrometry_repair_budget && star_list_verify_retweak out$$.xyls out$$.wcs out$$_verify.wcs verified_only && install_wide_field_solution out$$_verify.wcs verify_retweak out$$_unsaturated.xyls out$$_check_stars.txt ;then
        echo "Installed the star-list re-tweak of the wide-field solution"
       else
        echo "Keeping the wide-field solution without the star-list re-tweak"
@@ -1392,7 +1605,7 @@ fi
     if [ $TEST -eq 1 ] && [ -s wcs_"$BASENAME_FITSFILE" ];then
      if [ "$("$VAST_PATH"util/listhead wcs_"$BASENAME_FITSFILE" 2>/dev/null | grep -c '^A_ORDER')" -eq 0 ];then
       echo "WARNING: the local solve-field solution for $BASENAME_FITSFILE carries no SIP distortion terms while --tweak-order $VAST_TWEAK_ORDER was requested: the tweak silently failed on a marginal quad match and the TAN-only solution is unreliable away from the matched quad."
-      if repair_tan_only_solution out$$.xyls out$$.wcs "wcs_$BASENAME_FITSFILE" out$$_verify.wcs && install_astrometry_wcs out$$_verify.wcs "$FITSFILE" "wcs_$BASENAME_FITSFILE" "$TAN_ONLY_REPAIR_TAG" ;then
+      if repair_tan_only_solution out$$.xyls out$$.wcs "wcs_$BASENAME_FITSFILE" out$$_verify.wcs && install_wide_field_solution out$$_verify.wcs "$TAN_ONLY_REPAIR_TAG" out$$_unsaturated.xyls out$$_check_stars.txt ;then
        rm -f out$$_verify.wcs
       else
        echo "No repair of the TAN-only solution of $BASENAME_FITSFILE succeeded (see above)"
@@ -1420,7 +1633,7 @@ fi
     # above escalated to a remote plate-solve server - the remote solve
     # below uploads exactly this file
     if [ "$ASTROMETRYNET_LOCAL_OR_REMOTE" != "remote" ];then
-     rm -f out$$.xyls
+     rm -f out$$.xyls out$$_unsaturated.xyls out$$_check_stars.txt
     fi
    else
     if [ -f out$$.wcs ];then
@@ -1435,7 +1648,7 @@ fi
    # Keep the star list for the remote solve when the silently-failed-tweak
    # guard escalated (see above)
    if [ "$ASTROMETRYNET_LOCAL_OR_REMOTE" != "remote" ];then
-    rm -f out$$.xyls
+    rm -f out$$.xyls out$$_unsaturated.xyls out$$_check_stars.txt
    fi
    # end of clean-up
   fi # solve-field didn't crash
@@ -1637,7 +1850,7 @@ Retrying..."
        echo "WARNING: the solution from $PLATE_SOLVE_SERVER for $BASENAME_FITSFILE carries no SIP distortion terms: the SIP tweak silently failed on a marginal quad match and the TAN-only solution is unreliable away from the matched quad."
        # A server may return a different seed. The shared deadline bounds
        # retries; failure of a previous seed does not suppress this one.
-       if repair_tan_only_solution out$$.xyls out$$.wcs "wcs_$BASENAME_FITSFILE" out$$_verify.wcs && install_astrometry_wcs out$$_verify.wcs "$FITSFILE" "wcs_$BASENAME_FITSFILE" "${TAN_ONLY_REPAIR_TAG}_remote" ;then
+       if repair_tan_only_solution out$$.xyls out$$.wcs "wcs_$BASENAME_FITSFILE" out$$_verify.wcs && install_wide_field_solution out$$_verify.wcs "${TAN_ONLY_REPAIR_TAG}_remote" out$$_unsaturated.xyls out$$_check_stars.txt ;then
         rm -f out$$_verify.wcs
        else
         echo "WARNING: keeping the TAN-only solution from $PLATE_SOLVE_SERVER for $BASENAME_FITSFILE - the UCAC5-based refit will have to rescue it"
@@ -1716,7 +1929,7 @@ Retrying..."
  ########## Special clean-up for multiple tries with a remote server
  if [ -f out$$.xyls ];then
   #cp out$$.xyls /tmp
-  rm -f out$$.xyls
+  rm -f out$$.xyls out$$_unsaturated.xyls out$$_check_stars.txt
  fi
 
 else

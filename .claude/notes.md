@@ -1011,10 +1011,57 @@ Checking:
 - identify.sh now runs star_list_verify_retweak(..., verified_only) on SIP seeds > 5 deg and
   installs the result with VAST004 verify_retweak; TAN-only seeds go to the existing guard
   (whose repair still accepts a fallback). Study scripts, results and two Codex reviews:
-  /home/kirx/vast_handoff/sip_verify_plan/. Not done yet: dropping the skip in
-  solve_plate_with_UCAC5 (measure with the order-2 retry and solve_plate_with_best_sip_order.sh),
-  the same re-tweak for every wide field on the plate-solve server (process_sextractor_list.py
-  gates it on missing SIP), and the upstream suggestions.
+  /home/kirx/vast_handoff/sip_verify_plan/. Not done yet: the same re-tweak for every wide
+  field on the plate-solve server (process_sextractor_list.py gates it on missing SIP) and the
+  upstream suggestions. The skip in solve_plate_with_UCAC5 was measured and stays (next section).
+
+## Unsaturated-star re-tweak and its referee (util/identify.sh, 2026-12-19)
+- Star-list variants for the re-tweak, scored on held-out Gaia DR2 (G 12.5-15.5, isolated, not
+  Tycho-2, so not in index-4110; eval scripts in /home/kirx/vast_handoff/sip_verify_plan/study2):
+  richer or deeper lists change nothing (--verify only fits the ~1450 index-4110 stars of a
+  16x10 deg field); dropping saturated stars (FLAGS bit 4) is the whole gain (biased centroids),
+  ~0.1" (15%) systematic; blends, shape/FWHM cuts: nothing or unstable. Alone the unsaturated list
+  fails from a poor seed (saturated stars anchor the verification), so it runs as a second
+  --verify seeded with the first (unsaturated_star_retweak(), install_wide_field_solution()).
+- The second re-tweak is not better everywhere: two order-3 fits trade errors between corners.
+  On 50 of 94 frames it was better on median, worst 3x3 cell, 5x5 systematic RMS and max, yet on
+  40 of those one 5x5 cell got worse by 0.07-1.0" (held-out stars confirm it, e.g. Cas-02 corner
+  0.34 -> 0.65"). lib/astrometry/compare_two_plate_solutions therefore requires all four
+  statistics not worse AND every cell within 3 sigma of its median (capped at 0.02 pix) AND a
+  <= 1 pix shift over a 9x9 grid to the corners AND a point-by-point inverse round trip (sky2xy)
+  as good as A's or < 0.1 pix; all 25 cells need >= 20 pairs. Result: accepted on 10 of 94
+  frames, never worse on held-out stars (sys RMS -0.04..-0.17"), the rest unchanged (<=0.004").
+  User priority (2026-12-19): never worse; a tolerance floor would accept more (0.15" -> 20,
+  0.25" -> 35 frames) - not adopted, Codex also advised against it.
+- The referee pairs stars through A only (B is scored on the same identities, so a B that moves
+  stars away is penalised, not excused); one-to-one pairs; isolated within 3 pix, G <= 13.5,
+  catalog extracted to G 14.5. Catalog: local UCAC5, else Gaia DR2; the output must end with
+  #END#, every line must parse; no local copy -> the step is skipped (CI unaffected).
+- local_star_catalog's UCAC5 reader used to treat a short read as the end of the zone (exit 0,
+  partial result): now an error, as the Gaia zone reader already did.
+- A verified B can be catastrophic: Cas-04-Q2 0094 (TAN-only, repaired) got a B 435" off in one
+  corner with a 4x better median; refused (empty cell, 128 pix shift). Its installed repaired
+  solution A has a 2.2 pix inverse round-trip error at a grid point (pre-existing; the UCAC5
+  refit replaces that header downstream).
+- Install A first, then B over it: an interrupted or failed optional step never loses A. The
+  step has its own deadline (VAST_UNSATURATED_RETWEAK_TIMEOUT, default 60 s) via a function-local
+  ASTROMETRY_REPAIR_DEADLINE (bash dynamic scope reaches star_list_verify_retweak()). Cost 1-5 s.
+  Disabled by VAST_SKIP_UNSATURATED_RETWEAK=1 and by every re-tweak skip knob, so
+  solve_plate_with_UCAC5's own solves (which set the skip) are unchanged.
+- The UCAC5 solver's skip: 12 frames x skip/no skip x order 3/2. 17/24 identical, order 2 (the
+  factory WCS_QUALITY_RETRY) no difference; order 3 differs only through the refit keep rule
+  (Dra-02 2.6"/9" kept with skip; Ori-05, Vir-01 lose a 0.45" refit to a ~1" header without).
+  Keep the skip. Do not "fix" the keep rule by comparing raw headers: TICA (2.86 raw, 2.32
+  corrected chain, 2.43 refit) is why it compares against the corrected chain.
+- NMW Canon frames (8.4"/pix): the star-list re-tweak (987d5490) beats the old image-based one on
+  Cyg5 (held-out median 9.8" -> 0.66") and Sgr1 (Tycho worst 2.2 -> 1.0"); V1770 Sgr moved 1",
+  which broke a test pattern down to the arcsecond tens (NMWNSGR24N10210a; pattern widened).
+- AUR02_WZAUR_NOT_FOUND on tau since 698e7d11 (bisected): SExtractor no longer takes the gain from
+  the TTU "GAIN = 30 / Sensor gain" card, the errors changed, WZ Aur's weighted mean went
+  11.85 -> 11.92 and the Gaia DR2 known-star check (mean + 0.98 >= G 12.862) now drops it, as
+  designed. The test accepts it reported OR rejected by that check (its Gaia ID, limit >= G).
+  Reference image 0227 of that test carries a stored bad WCS (10" residuals, "blindly trusted"),
+  which makes the Tycho-2 zero point there fragile.
 
 ## Run verdicts for the manual monitoring modes; frame-level forced photometry checks (2026-10-02)
 - Case: GK Per got clearly wrong upper limits from Per-02-Q1b1x1 frames 0111/0112 of

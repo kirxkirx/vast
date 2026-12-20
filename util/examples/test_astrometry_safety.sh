@@ -12,7 +12,7 @@ trap 'rm -rf -- "$TEST_DIR"' EXIT
 export REAL_VAST_PATH="$REPO/"
 export VAST_PATH="$TEST_DIR/stub/"
 mkdir -p "$VAST_PATH"lib/astrometry "$VAST_PATH"util "$TEST_DIR/bin"
-for name in vastrealpath wcs_header_file_looks_valid astrometry_wcs_is_valid log_astrometry_repair_strength start_astrometry_repair_budget astrometry_repair_seconds_left install_astrometry_wcs star_list_verify_retweak small_radius_hinted_resolve repair_tan_only_solution install_small_radius_retry setup_remote_astrometry ;do
+for name in vastrealpath wcs_header_file_looks_valid astrometry_wcs_is_valid log_astrometry_repair_strength start_astrometry_repair_budget astrometry_repair_seconds_left install_astrometry_wcs star_list_verify_retweak unsaturated_star_retweak small_radius_hinted_resolve repair_tan_only_solution install_wide_field_solution install_small_radius_retry setup_remote_astrometry ;do
  awk -v name="$name" '
   $0=="function " name " {" { copy=1 }
   copy { print }
@@ -455,4 +455,168 @@ for case_name in loader_error unsolved ;do
  )
  N_CASES=$((N_CASES+1))
 done
+# The unsaturated-star re-tweak must leave the solution it starts from alone
+# on every failure, and install_wide_field_solution must install that solution
+# first and keep it when the second re-tweak is refused or cannot be installed.
+# The catalog search, xy2sky, sky2xy and the referee are stub programs here -
+# plumbing only, nothing is measured: the stub search prints placeholder rows
+# that only the completeness check counts (the referee that would read them is a
+# stub too). The referee was validated on real frames, see
+# src/astrometry/compare_two_plate_solutions.c.
+mkdir -p "$VAST_PATH"lib/catalogs "$VAST_PATH"lib/bin
+cat > "$VAST_PATH"lib/catalogs/local_star_catalog <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+ *gaia_dr2*) rows=${PROBE_GAIA_ROWS:-0}; incomplete=0 ;;
+ *) rows=${PROBE_CATALOG_ROWS:-600}; incomplete=${PROBE_CATALOG_INCOMPLETE:-0} ;;
+esac
+i=0
+while [ "$i" -lt "$rows" ];do echo "0.0 placeholder 0.0 0.0 0.0"; i=$((i+1)); done
+if [ "$incomplete" != 1 ];then echo '#END#'; fi
+exit "${PROBE_CATALOG_EXIT:-0}"
+EOF
+cat > "$VAST_PATH"lib/bin/xy2sky <<'EOF'
+#!/usr/bin/env bash
+# one placeholder line per input point (fewer or more on request)
+for a in "$@";do last="$a"; done
+case "$last" in
+ @*)
+  awk 'NF >= 2 {print "270.000000000 31.000000000 J2000 " $1 " " $2}' "${last#@}" | if [ "$PROBE_XY2SKY_DROP" = 1 ];then sed '$d'; else cat; fi
+  if [ "$PROBE_XY2SKY_EXTRA" = 1 ];then echo '270.000000000 31.000000000 J2000 1.000 1.000'; fi ;;
+ *)
+  echo '270.000000000 31.000000000 J2000 32.000 32.000'
+  if [ "$PROBE_CENTER_FAIL" = 1 ];then exit 1; fi ;;
+esac
+EOF
+cat > "$VAST_PATH"lib/bin/sky2xy <<'EOF'
+#!/usr/bin/env bash
+for a in "$@";do last="$a"; done
+awk 'NF >= 2 {print $1 " " $2 " J2000 -> 32.000 32.000"}' "${last#@}"
+EOF
+cat > "$VAST_PATH"lib/astrometry/compare_two_plate_solutions <<'EOF'
+#!/usr/bin/env bash
+if [ "$PROBE_COMPARE_LIE" = 1 ];then echo 'VERDICT: B_NOT_WORSE'; exit 1; fi
+if [ "$PROBE_COMPARE_SILENT" = 1 ];then exit 0; fi
+case "${PROBE_COMPARE_EXIT:-0}" in 0) echo 'VERDICT: B_NOT_WORSE' ;; 1) echo 'VERDICT: B_WORSE' ;; *) echo 'VERDICT: CANNOT_COMPARE stub' ;; esac
+exit "${PROBE_COMPARE_EXIT:-0}"
+EOF
+# insert_wcs_header that fails from its PROBE_INSERT_OK_CALLS+1-th call on
+cat > "$VAST_PATH"lib/astrometry/insert_wcs_header <<'EOF'
+#!/usr/bin/env bash
+if [ "$PROBE_INSERT_FAIL" = 1 ];then exit 1; fi
+if [ -n "$PROBE_INSERT_OK_CALLS" ];then
+ calls=$(( $(cat "$PROBE_INSERT_COUNTER" 2>/dev/null || echo 0) + 1 ))
+ echo "$calls" > "$PROBE_INSERT_COUNTER"
+ if [ "$calls" -gt "$PROBE_INSERT_OK_CALLS" ];then exit 1; fi
+fi
+exec "$REAL_VAST_PATH"lib/astrometry/insert_wcs_header "$@"
+EOF
+chmod +x "$VAST_PATH"lib/catalogs/local_star_catalog "$VAST_PATH"lib/bin/xy2sky "$VAST_PATH"lib/bin/sky2xy "$VAST_PATH"lib/astrometry/compare_two_plate_solutions "$VAST_PATH"lib/astrometry/insert_wcs_header
+export PROBE_INSERT_COUNTER="$TEST_DIR/insert_calls"
+# a verification result, see the "verified_only" cases above
+printf '%-80s' 'SIMPLE  =                    T' 'BITPIX  =                    8' 'NAXIS   =                    0' 'EXTEND  =                    T' \
+ "CTYPE1  = 'RA---TAN-SIP'" "CTYPE2  = 'DEC--TAN-SIP'" \
+ 'CRVAL1  =                270.0' 'CRVAL2  =                 31.0' 'CRPIX1  =                 32.0' 'CRPIX2  =                 32.0' \
+ 'CD1_1   =    -0.001666666666667' 'CD1_2   =                  0.0' 'CD2_1   =                  0.0' 'CD2_2   =     0.001666666666667' \
+ 'A_ORDER =                    2' 'B_ORDER =                    2' 'A_2_0   =                 2e-8' 'B_0_2   =                -1e-8' \
+ 'COMMENT log odds: 1575.11' 'COMMENT nmatch: 196' 'COMMENT stars: 0,0,0,0' 'COMMENT field: 0,0,0,0' 'COMMENT quads tried: 0' 'HISTORY failure-path test fixture' 'END' > verified.wcs
+pad_header verified.wcs
+printf 'solver input is not interpreted by this stub\n' > unsaturated.xyls
+printf '32.0 32.0\n' > check_stars.txt
+# record the time allowance of every timed command
+probe_timeout() { if [ -n "$PROBE_TIMEOUT_LOG" ];then echo "$1" >> "$PROBE_TIMEOUT_LOG"; fi; shift; "$@"; }
+export PROBE_TIMEOUT_LOG="$TEST_DIR/timeouts.log"
+for case_name in accepted gaia_fallback outer_deadline disabled retweaks_disabled missing_list no_catalog catalog_error catalog_incomplete catalog_too_small expired_budget center_fails stars_line_missing stars_line_extra referee_worse referee_cannot referee_silent referee_contradicts solver_timeout blind_fallback ;do
+ export PROBE_CATALOG_EXIT=0 PROBE_CATALOG_ROWS=600 PROBE_GAIA_ROWS=0 PROBE_CATALOG_INCOMPLETE=0 PROBE_COMPARE_EXIT=0 PROBE_COMPARE_LIE=0 PROBE_COMPARE_SILENT=0 PROBE_CENTER_FAIL=0 PROBE_XY2SKY_DROP=0 PROBE_XY2SKY_EXTRA=0 PROBE_EXIT=0 PROBE_PARTIAL=0 PROBE_MV_FAIL=0 PROBE_HEADER="$TEST_DIR/verified.wcs"
+ unset VAST_SKIP_UNSATURATED_RETWEAK VAST_SKIP_VERIFY_RETWEAK VAST_SKIP_IMAGE_BASED_RETWEAK VAST_SKIP_LOCAL_ASTROMETRY_REPAIR VAST_UNSATURATED_RETWEAK_TIMEOUT ASTROMETRY_REPAIR_DEADLINE
+ : > "$PROBE_TIMEOUT_LOG"
+ rm -rf start_solution.unsaturated.* unsaturated_output.unsaturated.*
+ unsaturated_list=unsaturated.xyls
+ rm -rf "$VAST_PATH"lib/catalogs/ucac5 "$VAST_PATH"lib/catalogs/gaia_dr2
+ mkdir "$VAST_PATH"lib/catalogs/ucac5
+ case "$case_name" in
+  gaia_fallback) PROBE_CATALOG_INCOMPLETE=1; PROBE_GAIA_ROWS=600; mkdir "$VAST_PATH"lib/catalogs/gaia_dr2 ;;
+  outer_deadline) ASTROMETRY_REPAIR_DEADLINE=$(( $(date +%s) + 5 )); export ASTROMETRY_REPAIR_DEADLINE; outer_deadline_value="$ASTROMETRY_REPAIR_DEADLINE" ;;
+  disabled) export VAST_SKIP_UNSATURATED_RETWEAK=1 ;;
+  retweaks_disabled) export VAST_SKIP_VERIFY_RETWEAK=1 ;;
+  missing_list) unsaturated_list=missing.xyls ;;
+  no_catalog) rm -rf "$VAST_PATH"lib/catalogs/ucac5 ;;
+  catalog_error) PROBE_CATALOG_EXIT=2 ;;
+  catalog_incomplete) PROBE_CATALOG_INCOMPLETE=1 ;;
+  catalog_too_small) PROBE_CATALOG_ROWS=10 ;;
+  expired_budget) ASTROMETRY_REPAIR_DEADLINE=$(date +%s); export ASTROMETRY_REPAIR_DEADLINE ;;
+  center_fails) PROBE_CENTER_FAIL=1 ;;
+  stars_line_missing) PROBE_XY2SKY_DROP=1 ;;
+  stars_line_extra) PROBE_XY2SKY_EXTRA=1 ;;
+  referee_worse) PROBE_COMPARE_EXIT=1 ;;
+  referee_cannot) PROBE_COMPARE_EXIT=2 ;;
+  referee_silent) PROBE_COMPARE_SILENT=1 ;;
+  referee_contradicts) PROBE_COMPARE_LIE=1 ;;
+  solver_timeout) PROBE_EXIT=124; PROBE_PARTIAL=1 ;;
+  blind_fallback) PROBE_HEADER="$TEST_DIR/good.wcs" ;;
+ esac
+ : > "$SOLVER_CALLS"
+ rm -f unsaturated_output.wcs
+ cp good.wcs start_solution.wcs
+ status=0
+ unsaturated_star_retweak "$unsaturated_list" check_stars.txt start_solution.wcs unsaturated_output.wcs > case.log 2>&1 || status=$?
+ if [ "$case_name" = accepted ] || [ "$case_name" = gaia_fallback ] || [ "$case_name" = outer_deadline ];then
+  if [ "$status" -ne 0 ] || ! astrometry_wcs_is_valid unsaturated_output.wcs sip ;then cat case.log; fail "unsaturated-star re-tweak not accepted on $case_name"; fi
+ else
+  [ "$status" -ne 0 ] || fail "unsaturated-star re-tweak accepted $case_name"
+  [ ! -e unsaturated_output.wcs ] || fail "unsaturated-star re-tweak wrote its output on $case_name"
+ fi
+ case "$case_name" in
+  disabled|retweaks_disabled|missing_list|no_catalog|catalog_error|catalog_incomplete|catalog_too_small|expired_budget|center_fails) [ ! -s "$SOLVER_CALLS" ] || fail "unsaturated-star re-tweak ran the solver on $case_name" ;;
+  outer_deadline)
+   # every timed command got at most the time left before the shorter outer deadline,
+   # and the outer deadline is unchanged afterwards
+   [ -s "$PROBE_TIMEOUT_LOG" ] || fail 'no timed command recorded'
+   awk '!($1 >= 1 && $1 <= 5) {bad=1} END {exit bad}' "$PROBE_TIMEOUT_LOG" || fail "time allowance beyond the outer deadline: $(tr '\n' ' ' < "$PROBE_TIMEOUT_LOG")"
+   [ "$ASTROMETRY_REPAIR_DEADLINE" = "$outer_deadline_value" ] || fail 'the outer deadline was changed'
+   ;;
+  solver_timeout)
+   # the cancellation marker of the timed-out verifier stays, the catalog does not
+   [ -n "$(find . -path './unsaturated_output.unsaturated.*' -name cancel -print)" ] || fail 'cancellation marker not retained'
+   [ -z "$(find . -path './unsaturated_output.unsaturated.*' -name catalog.txt -print)" ] || fail 'catalog retained after a timeout'
+   ;;
+ esac
+ cmp good.wcs start_solution.wcs > /dev/null 2>&1 || fail "unsaturated-star re-tweak changed its starting solution on $case_name"
+ N_CASES=$((N_CASES+1))
+done
+unset ASTROMETRY_REPAIR_DEADLINE PROBE_TIMEOUT_LOG
+BASENAME_FITSFILE=wide_field.fits
+for case_name in accepted referee_worse second_install_fails first_install_fails ;do
+ export PROBE_CATALOG_EXIT=0 PROBE_CATALOG_ROWS=600 PROBE_GAIA_ROWS=0 PROBE_CATALOG_INCOMPLETE=0 PROBE_COMPARE_EXIT=0 PROBE_EXIT=0 PROBE_PARTIAL=0 PROBE_MV_FAIL=0 PROBE_HEADER="$TEST_DIR/verified.wcs"
+ unset PROBE_INSERT_OK_CALLS
+ rm -f "$PROBE_INSERT_COUNTER"
+ expected_tag=verify_retweak_unsaturated
+ expected_a20=2e-8
+ expected_status=0
+ case "$case_name" in
+  referee_worse) PROBE_COMPARE_EXIT=1; expected_tag=verify_retweak; expected_a20=1e-8 ;;
+  second_install_fails) export PROBE_INSERT_OK_CALLS=1; expected_tag=verify_retweak; expected_a20=1e-8 ;;
+  first_install_fails) export PROBE_INSERT_OK_CALLS=0; expected_status=1 ;;
+ esac
+ rm -f "wcs_$BASENAME_FITSFILE"
+ cp good.wcs solution.wcs
+ : > "$SOLVER_CALLS"
+ status=0
+ install_wide_field_solution solution.wcs verify_retweak unsaturated.xyls check_stars.txt > case.log 2>&1 || status=$?
+ [ "$status" -eq "$expected_status" ] || { cat case.log; fail "wide-field installation status on $case_name"; }
+ if [ "$expected_status" -eq 0 ];then
+  "$REPO/util/listhead" "wcs_$BASENAME_FITSFILE" | grep -q "^VAST004 = '$expected_tag *'" || fail "wide-field installation tag on $case_name"
+  "$REPO/util/listhead" "wcs_$BASENAME_FITSFILE" | awk -v want="$expected_a20" '/^A_2_0 / {v=$3+0} END {exit !(v == want+0)}' || fail "wide-field installation WCS on $case_name"
+  if [ "$case_name" = second_install_fails ] && [ "$(cat "$PROBE_INSERT_COUNTER")" -ne 2 ];then fail 'the second installation was not attempted'; fi
+ else
+  [ ! -e "wcs_$BASENAME_FITSFILE" ] || fail 'wide-field installation left an image after its failure'
+  [ ! -s "$SOLVER_CALLS" ] || fail 'second re-tweak attempted although the solution was not installed'
+ fi
+ [ ! -e solution_unsaturated.wcs ] || fail "wide-field installation left its work file on $case_name"
+ N_CASES=$((N_CASES+1))
+done
+unset PROBE_CATALOG_EXIT PROBE_CATALOG_ROWS PROBE_GAIA_ROWS PROBE_CATALOG_INCOMPLETE PROBE_COMPARE_EXIT PROBE_COMPARE_LIE PROBE_COMPARE_SILENT PROBE_CENTER_FAIL PROBE_XY2SKY_DROP PROBE_XY2SKY_EXTRA PROBE_INSERT_OK_CALLS
+probe_timeout() { shift; "$@"; }
+export PROBE_EXIT=0 PROBE_PARTIAL=0 PROBE_HEADER="$TEST_DIR/good.wcs"
+
 echo "All $N_CASES astrometry safety cases passed."

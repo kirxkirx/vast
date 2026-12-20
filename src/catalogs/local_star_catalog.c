@@ -1408,6 +1408,12 @@ static int search_ucac5( const char *dir, int catalog_index, const query_t *q, m
     fclose( f );
    return 2;
   }
+  // a zone file that is not a whole number of records is truncated or damaged
+  if ( 0 != (uint64_t)st.st_size % UCAC5_REC_SIZE ) {
+   fprintf( stderr, "ERROR: %s is not a whole number of %d-byte records\n", path, UCAC5_REC_SIZE );
+   fclose( f );
+   return 2;
+  }
   n= (uint64_t)st.st_size / UCAC5_REC_SIZE;
   n_int= ra_intervals( q, zone_dec_lo, zone_dec_lo + ZONE_HEIGHT_DEG, lo, hi );
   for ( k= 0; k < n_int; k++ ) {
@@ -1434,8 +1440,13 @@ static int search_ucac5( const char *dir, int catalog_index, const query_t *q, m
     return 2;
    }
    for ( i= a; i < n; i++ ) {
-    if ( 1 != fread( rec, UCAC5_REC_SIZE, 1, f ) )
-     break;
+    // a record the file size promises but that cannot be read is an error, not the
+    // end of the zone: a partial result would look complete to the caller
+    if ( 1 != fread( rec, UCAC5_REC_SIZE, 1, f ) ) {
+     fprintf( stderr, "ERROR: cannot read record %lu of %s\n", (unsigned long)i, path );
+     fclose( f );
+     return 2;
+    }
     ra_mas= (int32_t)get_u32( rec + 8 );
     if ( ra_mas > hi_mas )
      break;
