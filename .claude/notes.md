@@ -1641,6 +1641,30 @@ Checking:
 - To run the lint locally, build bash 3.2.57 as described in the bash 3.2
   section above; the build takes about a minute with gcc 11.
 
+## Repairing a poor saved WCS while keeping the corrected catalog (2026-12-28)
+- Hya-03 Q2 0300/0301 on Dec 27 had VAST002=remote, VAST003=scan.sai.msu.ru,
+  VAST004=iteration01 and A_ORDER=3. Neither local re-tweak ran. Replaying the
+  archived seeds with both 3d5cb57a and 85fed2e3 reproduced 4833 matches and
+  saved-header medians of 2.599 and 2.658 arcsec. The Oct 21 Her-09 case
+  below had the same discrepancy. Check the provenance cards before attributing
+  a regression to a local solve-field change.
+- WCS_QUALITY_DIAG measures scatter after corrections. WCS_HEADER_DIAG
+  projects the matched pixels through the saved header. In particular the
+  latter already excludes the TTU Q2 tilt strip (x >= 7500 in bad_region.lst).
+  The initial Astrometry.net source lists can still contain those stars.
+- Keep the normal catalog gate, including the 10 percent margin on the
+  better worst-region baseline. When it declines a refit, a separate order
+  scan within the same trials can repair the FITS WCS and .wcscat while
+  preserving the corrected .ucac5 positions and matches. Require a factor
+  of two improvement over the raw WCS both overall and in the worst region,
+  a corrected and candidate worst region below half a pixel, and no loss in
+  any 4x4 cell with at least 10 pairs. Check at least one cell per quadrant.
+  On Gem-05 Q2 0070 the order-3 candidate worsened a cell just inside the
+  tilt mask. Order 5 passed. Keep the mask in use after any repair.
+- util/examples/test_sip_header_only.py runs offline. It checks the saved
+  header, regenerated .wcscat, unchanged .ucac5, symlink protection, repeat
+  runs and rejection of a candidate that worsens a corner.
+
 ## Astrometry regression cases need the in-house local UCAC5 copy (2026-10-21)
 - The CYG05Q1SETTLE, HER09Q1TANONLY and HER09Q1VALIDSIP floors (N_match >= 4000,
   n_q >= 800 per quadrant, 1.5 arcsec at fixed pixels) were set with

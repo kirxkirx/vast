@@ -2298,6 +2298,7 @@ for SEARCH_TEST in util/examples/test_catalog_index.sh \
                    util/examples/test_transient_prefilter.sh \
                    util/artificial_star_test_for_transient_search/test_reference_cache.sh \
                    util/examples/test_artificial_star_injection.py \
+                   util/examples/test_sip_header_only.py \
                    util/examples/test_forced_photometry_window.py ;do
  case "$SEARCH_TEST" in
   *test_artificial_star_injection.py)
@@ -2306,7 +2307,7 @@ for SEARCH_TEST in util/examples/test_catalog_index.sh \
     continue
    fi
    ;;
-  *test_forced_photometry_window.py)
+  *test_forced_photometry_window.py|*test_sip_header_only.py)
    if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 6))' >/dev/null 2>&1 ;then
     echo "$SEARCH_TEST: SKIPPED (requires Python 3.6+)" >> vast_test_report.txt
     continue
