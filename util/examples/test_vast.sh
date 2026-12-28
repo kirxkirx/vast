@@ -2294,6 +2294,7 @@ for SEARCH_TEST in util/examples/test_catalog_index.sh \
                    util/examples/test_image_header_guesses.sh \
                    util/examples/test_sextractor_catalog_tail.sh \
                    util/examples/test_photocurve_few_stars.sh \
+                   util/examples/test_spacecraft.sh \
                    util/examples/test_transient_prefilter.sh \
                    util/artificial_star_test_for_transient_search/test_reference_cache.sh \
                    util/examples/test_artificial_star_injection.py \
