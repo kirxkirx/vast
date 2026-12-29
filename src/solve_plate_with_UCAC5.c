@@ -6615,6 +6615,11 @@ static void exit_when_parent_dies( void ) {
 // bad for reference images living in a shared directory that concurrent
 // pipeline runs may process at the same time.
 #define SIP_REFIT_MIN_IMPROVEMENT_FACTOR 0.9
+// If the corrected catalog wins, require at least a twofold improvement
+// over the saved WCS (overall AND worst region) to repair the header alone.
+// Leave marginal cases and already good headers alone on repeated runs.
+#define SIP_REFIT_HEADER_ONLY_FACTOR 0.5
+#define SIP_REFIT_HEADER_ONLY 3
 // Frame-coverage requirement. A high-order polynomial fitted on catalog
 // matches that all sit in one part of the frame interpolates well where the
 // stars are and extrapolates wildly where they are not, so the frame-wide
@@ -6922,6 +6927,39 @@ static double sip_refit_worst_region_robust_rms( double *sep_values, double *x_p
  return worst;
 }
 
+// Additional safeguard for a header-only repair. Compare the same pairs
+// in each populated cell of the WCS_HEADER_DIAG grid. The worst quadrant
+// can improve even if one corner gets worse. Stars in bad_region.lst were
+// excluded before matching, so a masked cell may have no usable pairs.
+// Require at least one well-sampled cell in each quadrant.
+static int sip_refit_header_cells_not_worse( int order, double *before, double *after, double *x, double *y, int n, double width, double height ) {
+ double *work, old_rms, new_rms;
+ int cell, i, count, checked[4]= { 0, 0, 0, 0 };
+ work= (double *)malloc( 2 * (size_t)n * sizeof( double ) );
+ if ( work == NULL ) return 0;
+ for ( cell= 0; cell < 16; cell++ ) {
+  count= 0;
+  for ( i= 0; i < n; i++ ) {
+   if ( !( x[i] >= 0 && x[i] < width && y[i] >= 0 && y[i] < height ) ) continue;
+   if ( (int)( 4.0 * x[i] / width ) + 4 * (int)( 4.0 * y[i] / height ) != cell ) continue;
+   work[count]= before[i];
+   work[n + count]= after[i];
+   count++;
+  }
+  if ( count < SIP_REFIT_MIN_MATCHED_STARS_PER_QUADRANT ) continue;
+  old_rms= sip_refit_robust_rms( work, count );
+  new_rms= sip_refit_robust_rms( work + n, count );
+  if ( !( isfinite( old_rms ) && old_rms > 0.0 && new_rms > 0.0 && new_rms <= old_rms ) ) {
+   fprintf( stderr, "SIP_REFIT: order %d fails the header-only check in cell %d of 16 (%d pairs, robust RMS %.3lf -> %.3lf arcsec)\n", order, cell + 1, count, old_rms, new_rms );
+   free( work );
+   return 0;
+  }
+  checked[( cell % 4 ) / 2 + 2 * ( cell / 8 )]= 1;
+ }
+ free( work );
+ return checked[0] && checked[1] && checked[2] && checked[3];
+}
+
 // Delete a FITS header keyword if present (ignoring 'not found' errors)
 static void sip_refit_delete_key( fitsfile *fptr, char *keyname, int *status ) {
  int key_status;
@@ -7053,11 +7091,13 @@ static int copy_file_bytes( const char *source_filename, const char *destination
 }
 
 // The main refit routine, see the block comment above.
-// Returns 0 if the refit was applied (header updated, star positions in
-// stars[] recomputed from the new solution), 1 otherwise (original solution
+// Returns 0 if the catalog refit was applied (header updated unless a
+// symlink, stars[] recomputed from the new solution), 1 on rejection (original solution
 // kept untouched), 2 if it was refused but looks rescuable - nothing is
 // touched in that case either, and rescue (which must then be non-NULL)
 // describes the candidate, see SIP_REFIT_RESCUE_MAX_RMS_PIX.
+// SIP_REFIT_HEADER_ONLY updates the FITS and .wcscat but leaves stars[]
+// and its catalog matches intact. No re-match is needed in this case.
 // Returns -1 on a failed publication/rollback that needs the caller to abort.
 // accept_if_not_worse: 0 = the refit must beat the solution it replaces by
 // the usual margin (SIP_REFIT_MIN_IMPROVEMENT_FACTOR); 1 = the post-re-match
@@ -7139,10 +7179,10 @@ static int refit_sip_from_catalog_matches( char *fits_image_filename, struct det
  int header_write_blocked_symlink;
  int order_candidates[3];
  int n_order_candidates, order_candidate_index;
- int best_deg;
- double best_rms_after;
+ int best_deg, header_deg;
+ double header_worstq;
  double original_crval1, original_crval2;
- int refit_rejected;
+ int refit_rejected, header_only;
  // rescue of a refused refit, see SIP_REFIT_RESCUE_MAX_RMS_PIX
  double header_cd11, header_cd12, header_cd21, header_cd22, pixel_scale_arcsec;
  int cd_status;
@@ -7281,7 +7321,7 @@ static int refit_sip_from_catalog_matches( char *fits_image_filename, struct det
  fits_read_key( fptr, TLONG, "NAXIS2", &naxis2, NULL, &status );
  // The pixel scale, for the rescue thresholds (which are in pixels so they
  // mean the same on every camera). Read with its own status: a header
- // without a CD matrix is not an error here, it just disables the rescue.
+ // without a CD matrix disables the rescue and the header-only repair.
  cd_status= 0;
  pixel_scale_arcsec= -1.0;
  fits_read_key( fptr, TDOUBLE, "CD1_1", &header_cd11, NULL, &cd_status );
@@ -7438,6 +7478,12 @@ static int refit_sip_from_catalog_matches( char *fits_image_filename, struct det
 
  rms_before= sip_refit_robust_rms( sep_before, nmatched );
  worstq_before= sip_refit_worst_region_robust_rms( sep_before, mx, my, nmatched, img_center_x, img_center_y, &outer_annulus_rms_before );
+ // The catalog refit must beat the better of the raw and corrected
+ // worst-region baselines, including the outer annulus when available.
+ worstq_baseline= worstq_before;
+ if ( worstq_before_corrected > 0.0 && ( worstq_baseline <= 0.0 || worstq_before_corrected < worstq_baseline ) ) {
+  worstq_baseline= worstq_before_corrected;
+ }
 
  scale_norm= 0.5 * (double)( naxis1 > naxis2 ? naxis1 : naxis2 );
  original_crval1= crval1;
@@ -7501,9 +7547,10 @@ static int refit_sip_from_catalog_matches( char *fits_image_filename, struct det
  rescue_candidate_order= -1;
  rescue_candidate_rms= -1.0;
  best_deg= -1;
- best_rms_after= -1.0;
  best_worstq_after= -1.0;
- (void)best_rms_after; // candidates are now ranked on best_worstq_after
+ header_deg= -1;
+ header_worstq= -1.0;
+ header_only= 0;
 
  for ( order_candidate_index= 0; order_candidate_index <= n_order_candidates; order_candidate_index++ ) {
 
@@ -7517,6 +7564,12 @@ static int refit_sip_from_catalog_matches( char *fits_image_filename, struct det
     return 1;
    }
    deg= best_deg;
+   // The normal catalog decision has priority. Only when it would
+   // reject the winner can we select an order for the header alone.
+   if ( header_deg >= 2 && best_worstq_after >= SIP_REFIT_MIN_IMPROVEMENT_FACTOR * worstq_baseline ) {
+    deg= header_deg;
+    header_only= 1;
+   }
   }
 
   // every candidate starts from the reference point in the original header
@@ -7697,12 +7750,30 @@ static int refit_sip_from_catalog_matches( char *fits_image_filename, struct det
    best_deg= deg;
    best_worstq_after= worstq_after;
   }
+  // The corrected positions protecting .ucac5 never reach the FITS WCS.
+  // Hya-03 Q2 (2026-12-27) missed the 10% catalog margin (0.647 -> 0.607
+  // arcsec worst region), leaving a 2.93 arcsec RMS header despite a
+  // 0.365 arcsec fit. Rank the safe header repairs separately. On Gem-05
+  // Q2 order 3 won the normal scan but made a corner worse, while order
+  // 5 improved every populated cell. Neither should replace the catalog.
+  if ( accept_if_not_worse == 0 && !header_write_blocked_symlink &&
+       pixel_scale_arcsec > 0.0 && isfinite( pixel_scale_arcsec ) &&
+       rms_before_corrected > 0.0 && worstq_before_corrected > 0.0 &&
+       worstq_before_corrected < SIP_REFIT_RESCUE_MAX_RMS_PIX * pixel_scale_arcsec &&
+       rms_after > 0.0 && worstq_after > 0.0 && worstq_after < SIP_REFIT_RESCUE_MAX_RMS_PIX * pixel_scale_arcsec &&
+       isfinite( rms_before ) && rms_after <= SIP_REFIT_HEADER_ONLY_FACTOR * rms_before &&
+       isfinite( worstq_before ) && worstq_after <= SIP_REFIT_HEADER_ONLY_FACTOR * worstq_before &&
+       ( header_deg < 0 || worstq_after < SIP_REFIT_HIGHER_ORDER_GAIN * header_worstq ) &&
+       sip_refit_header_cells_not_worse( deg, sep_before, sep_arcsec, mx, my, nmatched, (double)naxis1, (double)naxis2 ) ) {
+   header_deg= deg;
+   header_worstq= worstq_after;
+  }
   gsl_matrix_free( X_design ); gsl_matrix_free( cov );
   gsl_vector_free( y_xi ); gsl_vector_free( y_eta ); gsl_vector_free( c_xi ); gsl_vector_free( c_eta );
 
  } // for ( order_candidate_index ... ) -- SIP order selection
 
- // The refit has to beat BOTH the raw header solution it is fitted against
+ // The catalog refit has to beat BOTH the raw header solution it is fitted against
  // and the corrected position chain it would discard. Judging it only
  // against the raw residuals is what degraded the TICA TESS astrometry:
  // raw 2.86 arcsec, corrected chain 2.32 arcsec, refit 2.43 arcsec - an
@@ -7714,23 +7785,12 @@ static int refit_sip_from_catalog_matches( char *fits_image_filename, struct det
    rms_baseline= rms_before_corrected;
   }
  }
- // The accept/keep decision is minimax: the refit's WORST-quadrant robust
- // RMS has to beat the better of the raw-header and corrected-chain
- // worst-region baselines by the usual >10% margin. The overall RMS
- // values are still computed and printed for the logs, but a fit that
- // wins overall while losing a quadrant is rejected here.
- worstq_baseline= worstq_before;
- if ( worstq_before_corrected > 0.0 ) {
-  if ( worstq_baseline <= 0.0 || worstq_before_corrected < worstq_baseline ) {
-   worstq_baseline= worstq_before_corrected;
-  }
- }
 
  // worst_region_rms_* is the maximum over the four quadrants AND the outer
  // annulus (the field was called worst_quadrant_rms_* while the metric was
  // quadrants only); outer_annulus_rms_* is that region on its own, -1 when it
  // held too few stars and the metric fell back to the quadrants alone
- fprintf( stderr, "SIP_REFIT: order=%d matched=%d robust_rms_before=%.3lf arcsec robust_rms_before_corrected=%.3lf arcsec robust_rms_after=%.3lf arcsec worst_region_rms_before=%.3lf worst_region_rms_after=%.3lf outer_annulus_rms_before=%.3lf outer_annulus_rms_after=%.3lf\n", deg, nmatched, rms_before, rms_before_corrected, rms_after, worstq_baseline, worstq_after, outer_annulus_rms_before, outer_annulus_rms_after );
+ fprintf( stderr, "SIP_REFIT: order=%d matched=%d robust_rms_before=%.3lf arcsec robust_rms_before_corrected=%.3lf arcsec robust_rms_after=%.3lf arcsec worst_region_rms_before=%.3lf worst_region_rms_after=%.3lf outer_annulus_rms_before=%.3lf outer_annulus_rms_after=%.3lf worst_region_rms_raw=%.3lf worst_region_rms_corrected=%.3lf\n", deg, nmatched, rms_before, rms_before_corrected, rms_after, worstq_baseline, worstq_after, outer_annulus_rms_before, outer_annulus_rms_after, worstq_before, worstq_before_corrected );
 
  refit_rejected= 0;
  if ( rms_after <= 0.0 || worstq_after <= 0.0 || worstq_baseline <= 0.0 ) {
@@ -7747,7 +7807,7 @@ static int refit_sip_from_catalog_matches( char *fits_image_filename, struct det
    // the outcome after the catalog re-match (see SIP_REFIT_RESCUE_MAX_RMS_PIX)
    refit_rejected= 0;
   } else {
-   if ( worstq_after >= SIP_REFIT_MIN_IMPROVEMENT_FACTOR * worstq_baseline ) {
+   if ( !header_only && worstq_after >= SIP_REFIT_MIN_IMPROVEMENT_FACTOR * worstq_baseline ) {
     refit_rejected= 1;
    }
   }
@@ -7912,7 +7972,7 @@ static int refit_sip_from_catalog_matches( char *fits_image_filename, struct det
  sprintf( refit_directory, "%s.sip_refit.XXXXXX", solved_image_filename );
  if ( NULL == mkdtemp( refit_directory ) ) {
   fprintf( stderr, "SIP_REFIT: cannot create a private directory - keeping the original solution\n" );
-  goto refit_write_failed;
+  goto refit_cleanup;
  }
  sprintf( candidate_image, "%s/candidate.fits", refit_directory );
  sprintf( candidate_catalog, "%s/candidate.wcscat", refit_directory );
@@ -8015,13 +8075,19 @@ static int refit_sip_from_catalog_matches( char *fits_image_filename, struct det
   if ( 0 != rename( original_image_link, solved_image_filename ) ) {
    fprintf( stderr, "SIP_REFIT: ERROR restoring %s; the original is retained in %s\n", solved_image_filename, original_image_link );
    refit_write_result= -1;
-   goto refit_write_failed;
+   goto refit_cleanup;
   }
   goto refit_candidate_failed;
  }
  unlink( original_image_link );
  rmdir( refit_directory );
  } // if ( header_write_blocked_symlink == 0 ) - end of the FITS header write
+
+ if ( header_only ) {
+  fprintf( stderr, "SIP_REFIT: applied the refit solution (order %d, robust RMS %.3lf -> %.3lf arcsec) to the FITS header and .wcscat only, keeping the corrected catalog positions\n", deg, rms_before, rms_after );
+  refit_write_result= SIP_REFIT_HEADER_ONLY;
+  goto refit_cleanup;
+ }
 
  // ---- Recompute the star positions from the refit solution ----
  for ( i= 0; i < N; i++ ) {
@@ -8064,20 +8130,18 @@ static int refit_sip_from_catalog_matches( char *fits_image_filename, struct det
   fprintf( stderr, "SIP_REFIT: applied the refit solution to the output catalog positions only (order %d, robust RMS %.3lf -> %.3lf arcsec); the image header was NOT rewritten as %s is a symbolic link\n", deg, rms_before, rms_after, solved_image_filename );
  }
 
- free( mx ); free( my ); free( mra ); free( mdec ); free( sep_arcsec ); free( sep_before ); free( keep ); free( row );
- gsl_matrix_free( X_design ); gsl_matrix_free( cov );
- gsl_vector_free( y_xi ); gsl_vector_free( y_eta ); gsl_vector_free( c_xi ); gsl_vector_free( c_eta );
  if ( rms_after_out != NULL ) {
   *rms_after_out= rms_after;
  }
- return 0;
+ refit_write_result= 0;
+ goto refit_cleanup;
 
 refit_candidate_failed:
  unlink( candidate_image );
  unlink( candidate_catalog );
  unlink( original_image_link );
  rmdir( refit_directory );
-refit_write_failed:
+refit_cleanup:
  free( mx ); free( my ); free( mra ); free( mdec ); free( sep_arcsec ); free( sep_before ); free( keep ); free( row );
  gsl_matrix_free( X_design ); gsl_matrix_free( cov );
  gsl_vector_free( y_xi ); gsl_vector_free( y_eta ); gsl_vector_free( c_xi ); gsl_vector_free( c_eta );
@@ -8608,7 +8672,8 @@ int main( int argc, char **argv ) {
 
  // Refit the TAN-SIP solution from the UCAC5 matches (see the block
  // comment at refit_sip_from_catalog_matches). Applied only when it
- // improves on the original solution. After a successful refit all the
+ // improves on the original solution. A header-only repair leaves the
+ // catalog and its pairs alone. After a successful catalog refit all the
  // corrected-position chains are set to the refit model itself (done
  // inside the refit function): the plane-fit and magnitude-dependent
  // corrections are not re-fitted on top of the refit solution, as on

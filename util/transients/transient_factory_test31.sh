@@ -4238,7 +4238,7 @@ SECOND_EPOCH__SECOND_IMAGE=$SECOND_EPOCH__SECOND_IMAGE" | tee -a transient_facto
    $TIMEOUTCOMMAND util/planets.sh "$JD_FIRSTIMAGE_FOR_PLANET_POSITIONS" > planets.txt &
    $TIMEOUTCOMMAND util/comets.sh "$JD_FIRSTIMAGE_FOR_PLANET_POSITIONS" > comets.txt &
    $TIMEOUTCOMMAND util/moons.sh "$JD_FIRSTIMAGE_FOR_PLANET_POSITIONS" > moons.txt &
-   $TIMEOUTCOMMAND util/spacecraft.sh "$JD_FIRSTIMAGE_FOR_PLANET_POSITIONS" > spacecraft.txt &
+   VAST_SPACECRAFT_LOG=transient_factory.log $TIMEOUTCOMMAND util/spacecraft.sh "$JD_FIRSTIMAGE_FOR_PLANET_POSITIONS" > spacecraft.txt &
    #
    if [ -n "$(find ../asassn_transients_list.txt -mmin -30 2>/dev/null)" ]; then
     # there is a fresh file - let's reuse it
@@ -5895,7 +5895,7 @@ Positions of selected moons from JPL HORIZONS for JD(UT)$JD_FIRSTIMAGE_FOR_PLANE
 cat moons.txt | tee -a transient_factory_test31.txt
 ls -lh moons.txt 2>&1 | tee -a transient_factory_test31.txt
 echo "############################################################
-Positions of selected spacecraft from JPL HORIZONS for JD(UT)$JD_FIRSTIMAGE_FOR_PLANET_POSITIONS:" | tee -a transient_factory_test31.txt
+Positions of selected spacecraft from JPL HORIZONS and Project Pluto (Spektr-RG) for JD(UT)$JD_FIRSTIMAGE_FOR_PLANET_POSITIONS:" | tee -a transient_factory_test31.txt
 cat spacecraft.txt | tee -a transient_factory_test31.txt
 ls -lh spacecraft.txt 2>&1 | tee -a transient_factory_test31.txt
 #echo "############################################################

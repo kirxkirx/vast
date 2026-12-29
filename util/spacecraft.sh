@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
-# This script will query JPL HORIZONS for position of
-# a few selected (bright and distant) planetary moons.
+# Print J2000 RA, Dec and name for selected spacecraft at JD(UT).
+# Use Project Pluto for Spektr-RG and JPL HORIZONS for the other spacecraft.
 
 #################################
 # Set the safe locale that should be available on any POSIX system
@@ -58,12 +58,9 @@ fi
 JD_STOP=$(echo "$JD" | awk '{printf "%.8f", $1 + 0.0007}')
 HORIZONS_TIME_PARAMETERS="START_TIME='JD${JD}'&STOP_TIME='JD${JD_STOP}'&STEP_SIZE='1%20m'"
 
-
-
 for SPACECRAFT_NAME in JWST Chandra XMM-Newton ;do
- # Match the planet name to its SPACECRAFT_ID
+ # Match the spacecraft name to its HORIZONS ID
  case "$SPACECRAFT_NAME" in
-  # Jupiter
   "JWST") SPACECRAFT_ID="-170" ;;
   "Chandra") SPACECRAFT_ID="-151" ;;
   "XMM-Newton") SPACECRAFT_ID="-125989" ;;
@@ -85,10 +82,49 @@ for SPACECRAFT_NAME in JWST Chandra XMM-Newton ;do
  fi
  # print results only if communication with Horizons worked
  if [ -n "$SPACECRAFT_RA_DEC_MAG_STRING" ];then
-  # Verify the format of $PLANET_RA_DEC_MAG_STRING - lib/hms2deg will return non-zero exit code if something is wrong with the coordinates
+  # Verify the coordinates before adding them to spacecraft.txt
   if lib/hms2deg $SPACECRAFT_RA_DEC_MAG_STRING &> /dev/null ;then
    echo "$SPACECRAFT_RA_DEC_MAG_STRING $SPACECRAFT_NAME" | awk '{print $1" "$2" "$4}'
   fi
  fi
 done
 
+warn_spektr_rg() {
+ # The factory can run with stderr discarded. Its processing log is embedded
+ # in HTML, where UNMW promotes uppercase WARNING lines to the nightly summary.
+ local message="Spektr-RG check skipped for JD $JD at $MPC_CODE. $1"
+ echo "WARNING: $message" >&2
+ if [ -n "$VAST_SPACECRAFT_LOG" ];then
+  echo "Warning: $message" >> "$VAST_SPACECRAFT_LOG"
+ fi
+}
+
+# HORIZONS has Spektr-R (-557), a different spacecraft. For Spektr-RG use
+# https://www.projectpluto.com/sat_eph.htm, which shares its orbits with sat_id2.
+# Coverage starts on 2019-07-14 UT. Only use Earth observers (e.g. skip STEREO-A, 500@-234).
+if [[ "$MPC_CODE" =~ ^[[:alnum:]]{3}@399$ ]] && awk -v jd="$JD" 'BEGIN {exit (jd < 2458678.5)}' ;then
+ # Request one unrounded epoch. The service can return HTTP 200 without a
+ # position outside its coverage. Check the object and UTC MJD (printed to 5 decimals).
+ SPEKTR_RG_URL="https://www.projectpluto.com/cgi-bin/sat_id/sat_cgi?obj_name=2019-040A&time=JD%20${JD}&num_steps=1&step_size=1m&obs_code=${MPC_CODE%@399}&mjd=on"
+ # VAST_CURL_PROXY can contain multiple curl arguments.
+ # shellcheck disable=SC2086
+ if SPEKTR_RG_REPLY=$(curl $VAST_CURL_PROXY --connect-timeout 5 --max-time 10 --fail --silent --show-error "$SPEKTR_RG_URL");then
+  SPEKTR_RG_POSITION=$(awk -v jd="$JD" '
+   BEGIN {mjd = jd - 2400000.5}
+   /^Ephemerides for / {target = ($3 == 44432 && $5 == "2019-040A")}
+   target && $1 ~ /^[0-9]+[.][0-9]+$/ && $1 > mjd - 0.00001 && $1 < mjd + 0.00001 &&
+     $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+([.][0-9]+)?$/ &&
+     $5 ~ /^[+-][0-9][0-9]$/ && $6 ~ /^[0-9]+$/ && $7 ~ /^[0-9]+([.][0-9]+)?$/ {
+    printf "%02d:%02d:%05.2f %s:%02d:%04.1f\n", $2,$3,$4,$5,$6,$7
+    exit
+   }' <<< "$SPEKTR_RG_REPLY")
+  read -r RA DEC <<< "$SPEKTR_RG_POSITION"
+  if [ -n "$SPEKTR_RG_POSITION" ] && lib/hms2deg "$RA" "$DEC" &> /dev/null ;then
+   echo "$RA $DEC Spektr-RG"
+  else
+   warn_spektr_rg "Project Pluto returned no valid position."
+  fi
+ else
+  warn_spektr_rg "Could not retrieve the ephemeris from Project Pluto."
+ fi
+fi
