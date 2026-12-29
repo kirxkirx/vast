@@ -183,19 +183,33 @@ if [ $? -ne 0 ];then
  exit 1
 fi
 
-# Establish the flux-to-magnitude zero-point from the baseline magnitude calibration so the
-# injected fluxes can be reported as input magnitudes via the Pogson formula. calib.txt holds
-# pairs of (instrumental, calibrated) magnitudes written by the baseline run; the fits2cat
-# SOURCE_CATALOG gives the (aperture-independent) SExtractor instrumental zero-point. Together:
+# Establish the flux-to-magnitude zero-point of the image that receives the artificial stars, so
+# the injected fluxes can be reported as input magnitudes via the Pogson formula. The calib.txt
+# left by the baseline run cannot be used for that: it belongs to a reference image, which may
+# differ from this one in transparency, airmass, photometric aperture or camera. Calibrate the
+# image itself against the catalog and band that the baseline run has selected.
+# calib.txt holds pairs of (instrumental, calibrated) magnitudes; the fits2cat SOURCE_CATALOG
+# gives the (aperture-independent) SExtractor instrumental zero-point. Together:
 #   calibrated_mag = -2.5*log10(FLUX_APER) + MAG_ZP ,  MAG_ZP = C_SE + ZP_shift
+WCS_INJECTION_IMAGE=wcs_"$INJECTION_IMAGE_BASENAME"
+# Remove also the UCAC5 match of this image: the baseline run makes it without the photometric catalog.
+rm -f calib.txt calib.txt_param "$WCS_INJECTION_IMAGE".wcscat.ucac5
+# With more than two new images the baseline run may not have used this one: take its plate-solved copy.
+[ -s "$WCS_INJECTION_IMAGE" ] || cp "$FIRST_IMAGE_TO_BE_MODIFIED" "$WCS_INJECTION_IMAGE"
+BASELINE_PHOTOMETRIC_CALIBRATION=$(grep '^PHOTOMETRIC_CALIBRATION=[A-Z]' transient_factory_test31.txt | tail -n1 | awk -F'=' '{print $2}')
+echo "Calibrating $WCS_INJECTION_IMAGE against $BASELINE_PHOTOMETRIC_CALIBRATION"
+case "$BASELINE_PHOTOMETRIC_CALIBRATION" in
+ "TYCHO2_V") util/calibrate_single_image_with_tycho2.sh "$WCS_INJECTION_IMAGE" ;;
+ "APASS_"*) util/calibrate_single_image.sh "$WCS_INJECTION_IMAGE" "${BASELINE_PHOTOMETRIC_CALIBRATION#APASS_}" ;;
+esac
 MAG_ZP=""
 if [ -s calib.txt ];then
  C_SE=$(awk '$2>0 {print $4 + 2.5*log($2)/log(10)}' "$SOURCE_CATALOG" | util/colstat | grep 'MEDIAN=' | awk '{print $2}')
  ZP_SHIFT=$(awk '{print $2-$1}' calib.txt | util/colstat | grep 'MEDIAN=' | awk '{print $2}')
  MAG_ZP=$(echo "$C_SE $ZP_SHIFT" | awk '{printf "%f", $1+$2}')
- echo "Magnitude zero-point from the baseline calibration: MAG_ZP=$MAG_ZP (C_SE=$C_SE ZP_shift=$ZP_SHIFT)"
+ echo "Magnitude zero-point of $INJECTION_IMAGE_BASENAME: MAG_ZP=$MAG_ZP (C_SE=$C_SE ZP_shift=$ZP_SHIFT)"
 else
- echo "WARNING: calib.txt not found - input magnitudes (in_mag) will be reported as -99.99"
+ echo "WARNING: cannot calibrate $INJECTION_IMAGE_BASENAME - input magnitudes (in_mag) will be reported as -99.99"
 fi
 
 # Analytic aperture correction for the injected 2D Gaussian: the fraction AC of the total
@@ -373,7 +387,7 @@ for FLUX in $TRIAL_FLUXES ;do
  F1=$(echo "$C $P" | awk '{ s=$1+$2; if(s>0) printf "%.4f",2*$1*$2/s; else printf "0.0000" }')
  F10=$(echo "$C $P" | awk -v beta=10 '{ s=$1+beta*beta*$2; if(s>0) printf "%.4f",(1+beta*beta)*$1*$2/s; else printf "0.0000" }')
 
- # Input magnitude of the injected stars: Pogson formula with the baseline zero-point and the
+ # Input magnitude of the injected stars: Pogson formula with the zero-point of the injection image and the
  # analytic aperture correction applied to this trial's injected total flux.
  if [ -n "$MAG_ZP" ];then
   INPUT_MAG=$(echo "$MAG_ZP $APERTURE_CORRECTION $FLUX" | awk '{ f=$2*$3; if(f>0) printf "%.4f", $1 - 2.5*log(f)/log(10); else printf "-99.99" }')
@@ -445,19 +459,46 @@ set format y '%4.1f'
 #
 # --- Active model: quadratic crowding (bright-end decline) x logistic detection cutoff. ---
 #   frac_max = bright-end recovered fraction (crowding/blending plateau)
-#   mlim     = 50% point of the detection cutoff;  w = cutoff width;  s = crowding slope
-stats [*:*][*:*] 'artificial_star_test_results.txt' using 1 nooutput
-x0 = STATS_min
+#   mcut     = midpoint of the logistic cutoff;  w = cutoff width;  s = crowding slope
+# mcut is not the image depth limit: only crowd(mcut)/2 of the stars are recovered there, less
+# than 50% when crowding matters. The depth limit is m50, the magnitude where f(m50) = 0.5.
+stats [*:*][*:*] 'artificial_star_test_results.txt' using 1:3 nooutput
+x0 = STATS_min_x
+x1 = STATS_max_x
+half_max = 0.5*STATS_max_y
 crowd(x)  = frac_max - s*(x - x0)**2
-detect(x) = 1.0/(1.0 + exp((x - mlim)/w))
+# The logistic 1/(1 + exp((x - mcut)/w)) is written as tanh(), which cannot overflow. The width
+# is kept above 0.02 mag: when the cutoff falls between two trial magnitudes, w would otherwise
+# shrink to zero and the fit would stop with an error.
+detect(x) = 0.5*(1.0 - tanh(0.5*(x - mcut)/sqrt(w**2 + 0.02**2)))
 f(x)      = crowd(x)*detect(x)
-frac_max = 1.00; s = 0.005; mlim = 14.0; w = 0.15
-fit f(x) 'artificial_star_test_results.txt' using 1:3 via frac_max, s, mlim, w
+# Start mcut from the faintest magnitude where the recovery is at least half of its maximum.
+stats [*:*][*:*] 'artificial_star_test_results.txt' using (\$3 >= half_max ? \$1 : x0) nooutput
+frac_max = 1.00; s = 0.005; mcut = STATS_max; w = 0.15
+fit f(x) 'artificial_star_test_results.txt' using 1:3 via frac_max, s, mcut, w
+# Report a number only if the curve reproduces the data (rms scatter below 0.1). FIT_CONVERGED
+# cannot tell: a fit may converge to a bad curve or stop with an error on a good one.
+stats [*:*][*:*] 'artificial_star_test_results.txt' using ((\$3 - f(\$1))**2) nooutput
+fit_ok = (x1 > x0 && sqrt(STATS_mean) < 0.1)
 
-set key bottom left at screen 0.03,0.20
+# Solve f(m50) = 0.5 by bisection between the brightest (x0) and the faintest (x1) trial
+# magnitude. If f(x) stays below 0.5 the limit is m50 < x0 (brighter), if it stays above 0.5
+# the limit is m50 > x1 (fainter).
+lo = x0
+hi = x1
+do for [i=1:50] { mid = 0.5*(lo + hi); if (f(mid) > 0.5) { lo = mid } else { hi = mid } }
+m50 = 0.5*(lo + hi)
+rel = lo == x0 ? '<' : hi == x1 ? '>' : '='
+curve(x) = fit_ok ? f(x) : 1/0
+curve_title = fit_ok ? sprintf('f_{max} = %.2f  m_{50} %s %.1f', frac_max, rel, m50) : 'recovery curve fit failed'
+set print '-'
+print fit_ok ? sprintf('Image depth limit (50%% recovery): m50 %s %.2f mag', rel, m50) : 'Image depth limit (50% recovery): not determined, the recovery curve fit failed'
+set print
+
+set key bottom left at screen 0.05,0.20
 
 plot \\
-f(x) lc rgb '#d62728' lw 2 title sprintf('f_{max} = %.2f  mag_{lim} = %.1f', frac_max, mlim), \\
+curve(x) lc rgb '#d62728' lw 2 title curve_title, \\
 'artificial_star_test_results.txt' u 1:3 pt 7 ps 1 lc '#33a02c' title ''
 ! convert -density 150 artificial_star_test_results.eps  -background white -alpha remove  artificial_star_test_results.png
 " > artificial_star_test_results.gnuplot
