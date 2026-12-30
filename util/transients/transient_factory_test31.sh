@@ -209,6 +209,8 @@ for dir in "$HOME/nmw_calibration" \
 done
 
 # CAMERA_SETTINGS environment vairable may be set to override the default settings with the ones needed for a different camera
+# Only the TTU cameras use a service site different from MPC_CODE.
+unset VAST_SPACECRAFT_SITE
 if [ -n "$CAMERA_SETTINGS" ];then
  if [ "$CAMERA_SETTINGS" = "Stas" ];then
   # The old NMW camera (aka ST-8300 aka Stas):
@@ -417,6 +419,7 @@ if [ -n "$CAMERA_SETTINGS" ];then
   # This is NOT where the camera is actually located!
   # V36 is the nearest observatory that has an MPC code almost 200 miles away.
   export MPC_CODE=V36
+  export VAST_SPACECRAFT_SITE=TTU
   # The input images will be calibrated
   # DARK_FRAMES_DIR_OR_FILE may point to a directory of dark frames or to a single dark frame file;
   # if it is a directory,
@@ -545,6 +548,7 @@ if [ -n "$CAMERA_SETTINGS" ];then
   # This is NOT where the camera is actually located!
   # V36 is the nearest observatory that has an MPC code almost 200 miles away.
   export MPC_CODE=V36
+  export VAST_SPACECRAFT_SITE=TTU
   # The input images will be calibrated
   # DARK_FRAMES_DIR_OR_FILE may point to a directory of dark frames or to a single dark frame file;
   # if it is a directory,
@@ -3073,13 +3077,14 @@ if [ -z "$LIST_OF_FIELDS_IN_THE_NEW_IMAGES_DIR" ];then
 fi
 
 # Make sure there are no pleantes/comets/transients files
-for FILE_TO_REMOVE in planets.txt planets_header.txt comets.txt comets_header.txt moons.txt spacecraft.txt asassn_transients_list.txt tocp_transients_list.txt tns_transients_list.txt ;do
+for FILE_TO_REMOVE in planets.txt planets_header.txt comets.txt comets_header.txt moons.txt spacecraft.txt spacecraft_service.json spacecraft_horizons.txt asassn_transients_list.txt tocp_transients_list.txt tns_transients_list.txt ;do
  if [ -f "$FILE_TO_REMOVE" ];then
   rm -f "$FILE_TO_REMOVE"
  fi
 done
 
 PREVIOUS_FIELD="none"
+JD_PAIR_IN_SPACECRAFT_LIST=""
 
 for FIELD in $LIST_OF_FIELDS_IN_THE_NEW_IMAGES_DIR ;do
 
@@ -4232,13 +4237,46 @@ SECOND_EPOCH__SECOND_IMAGE=$SECOND_EPOCH__SECOND_IMAGE" | tee -a transient_facto
   record_timing "    WCS_CACHE_SETUP" "$WCS_CACHE_SETUP_START_UNIXSEC"
 
   WCS_EPHEMERIS_START_UNIXSEC=$(date +%s)
+  # The optional spacecraft service uses both discovery image midpoints.
+  # The wait before make_report_in_HTML.sh covers this background job too.
+  if [ -n "$VAST_SPACECRAFT_URL" ] && [ -z "$THIS_IS_ARTIFICIAL_STAR_TEST_DO_NO_ONLINE_VSX_SEARCH" ];then
+   JD_PAIR_FOR_SPACECRAFT="$SECOND_EPOCH__FIRST_IMAGE $SECOND_EPOCH__SECOND_IMAGE"
+   if [ "$JD_PAIR_FOR_SPACECRAFT" != "$JD_PAIR_IN_SPACECRAFT_LIST" ];then
+    JD_PAIR_IN_SPACECRAFT_LIST="$JD_PAIR_FOR_SPACECRAFT"
+    rm -f spacecraft.txt spacecraft_service.json
+    JD_SPACECRAFT_FIRST=$(util/get_image_date "$SECOND_EPOCH__FIRST_IMAGE" 2>&1 | awk '$1=="JD" {jd=$2} END{print jd}')
+    JD_SPACECRAFT_SECOND=$(util/get_image_date "$SECOND_EPOCH__SECOND_IMAGE" 2>&1 | awk '$1=="JD" {jd=$2} END{print jd}')
+    if [ -n "$JD_SPACECRAFT_FIRST" ] && [ -n "$JD_SPACECRAFT_SECOND" ];then
+     echo "Discovery image pair JD(UT) for spacecraft positions $JD_SPACECRAFT_FIRST $JD_SPACECRAFT_SECOND" | tee -a transient_factory_test31.txt
+     (
+      # Keep the original one HORIZONS lookup per job. Only the NMW
+      # service and its possible Spektr-RG fallback vary between fields.
+      export VAST_SPACECRAFT_LOG=transient_factory.log VAST_SPACECRAFT_SIDECAR=spacecraft_service.json
+      export VAST_SPACECRAFT_HORIZONS_LIST=spacecraft_horizons.txt
+      if $TIMEOUTCOMMAND util/spacecraft.sh "$JD_SPACECRAFT_FIRST" "$JD_SPACECRAFT_SECOND" > spacecraft.txt.tmp ;then
+       if [ ! -f spacecraft_horizons.txt ];then
+        awk '$3=="JWST" || $3=="Euclid" || $3=="Roman"' spacecraft.txt.tmp > spacecraft_horizons.txt
+       fi
+       mv -f spacecraft.txt.tmp spacecraft.txt
+      else
+       rm -f spacecraft.txt.tmp spacecraft_service.json
+       echo "Warning: spacecraft lookup failed for JD $JD_SPACECRAFT_FIRST $JD_SPACECRAFT_SECOND" >> transient_factory.log
+      fi
+     ) &
+    else
+     echo "Warning: missing discovery image midpoint for spacecraft lookup on $FIELD" >> transient_factory.log
+    fi
+   fi
+  fi
   if [ ! -f planets.txt ] && [ -z "$THIS_IS_ARTIFICIAL_STAR_TEST_DO_NO_ONLINE_VSX_SEARCH" ];then
    JD_FIRSTIMAGE_FOR_PLANET_POSITIONS=$(util/get_image_date "$SECOND_EPOCH__FIRST_IMAGE" 2>&1 | grep ' JD ' | tail -n1 | awk '{print $2}')
    echo "The reference JD(UT) for computing planet and comet positions: $JD_FIRSTIMAGE_FOR_PLANET_POSITIONS" | tee -a transient_factory_test31.txt
    $TIMEOUTCOMMAND util/planets.sh "$JD_FIRSTIMAGE_FOR_PLANET_POSITIONS" > planets.txt &
    $TIMEOUTCOMMAND util/comets.sh "$JD_FIRSTIMAGE_FOR_PLANET_POSITIONS" > comets.txt &
    $TIMEOUTCOMMAND util/moons.sh "$JD_FIRSTIMAGE_FOR_PLANET_POSITIONS" > moons.txt &
-   VAST_SPACECRAFT_LOG=transient_factory.log $TIMEOUTCOMMAND util/spacecraft.sh "$JD_FIRSTIMAGE_FOR_PLANET_POSITIONS" > spacecraft.txt &
+   if [ -z "$VAST_SPACECRAFT_URL" ];then
+    VAST_SPACECRAFT_LOG=transient_factory.log $TIMEOUTCOMMAND util/spacecraft.sh "$JD_FIRSTIMAGE_FOR_PLANET_POSITIONS" > spacecraft.txt &
+   fi
    #
    if [ -n "$(find ../asassn_transients_list.txt -mmin -30 2>/dev/null)" ]; then
     # there is a fresh file - let's reuse it
@@ -5397,6 +5435,33 @@ warn-on-ratio threshold: ${WCS_QUALITY_RATIO_THRESHOLD}x reference
    fi
 
    record_timing "    WAIT_FOR_UCAC5" "$WAIT_FOR_UCAC5_START_UNIXSEC"
+
+   # UNMW saves the inputs once, on the normal faint pass. The
+   # bright-star lists miss faint reference sources, and the optional deeper
+   # pass can merge neighbours. Use the final WCS and .wcscat files before
+   # the next pass replaces them, even on fields with zero candidates.
+   if [ -n "${UNMW_SPACECRAFT_HOOK:-}" ] && [ -z "$THIS_IS_ARTIFICIAL_STAR_TEST_DO_NO_ONLINE_VSX_SEARCH" ] &&
+      [ "$SEXTRACTOR_CONFIG_FILE" = "default.sex.telephoto_lens_vSTL" ];then
+    case "$CAMERA_SETTINGS" in
+     TTUQ1b1x1|TTUQ2b1x1)
+      # Skip even the snapshot on known failures (including no dither).
+      # The wrapper checks the final report, including later passes and
+      # the nightly summary limits, before starting the actual search.
+      if grep --quiet 'ERROR' transient_factory_test31.txt ;then
+       echo "Warning: spacecraft inputs skipped for $FIELD (transient search error)" >> transient_factory.log
+      elif [ "$GAIA_DR2_CLIENT" = "none" ];then
+       echo "Warning: spacecraft measurements skipped for $FIELD (catalog check disabled)" >> transient_factory.log
+      elif [[ "$UNMW_SPACECRAFT_HOOK" != /* ]] || [ ! -r "$UNMW_SPACECRAFT_HOOK" ] || [ -z "${UNMW_SPACECRAFT_PYTHON:-}" ];then
+       echo "Warning: spacecraft measurements skipped for $FIELD (check hook and interpreter settings)" >> transient_factory.log
+      elif ! $TIMEOUTCOMMAND "$UNMW_SPACECRAFT_PYTHON" "$UNMW_SPACECRAFT_HOOK" --capture "$FIELD" \
+          "$REFERENCE_EPOCH__FIRST_IMAGE" "$REFERENCE_EPOCH__SECOND_IMAGE" \
+          "$SECOND_EPOCH__FIRST_IMAGE" "$SECOND_EPOCH__SECOND_IMAGE" >> "${UNMW_SPACECRAFT_LOG:-/dev/null}" 2>&1 ;then
+       echo "Warning: saving spacecraft inputs failed for $FIELD (see UNMW processing log)" >> transient_factory.log
+      fi
+      ;;
+    esac
+   fi
+
    #
    WCS_IMAGE_ARCHIVING_START_UNIXSEC=$(date +%s)
    ##########################################################
@@ -5894,8 +5959,13 @@ echo "############################################################
 Positions of selected moons from JPL HORIZONS for JD(UT)$JD_FIRSTIMAGE_FOR_PLANET_POSITIONS:" | tee -a transient_factory_test31.txt
 cat moons.txt | tee -a transient_factory_test31.txt
 ls -lh moons.txt 2>&1 | tee -a transient_factory_test31.txt
+# List the actual providers if the optional spacecraft service was asked for the last field
+SPACECRAFT_PROVIDERS="JPL HORIZONS and Project Pluto (Spektr-RG) for JD(UT)$JD_FIRSTIMAGE_FOR_PLANET_POSITIONS"
+if [ -s spacecraft_service.json ];then
+ SPACECRAFT_PROVIDERS=$(python3 -I util/spacecraft_service.py providers spacecraft_service.json spacecraft.txt "$JD_FIRSTIMAGE_FOR_PLANET_POSITIONS")
+fi
 echo "############################################################
-Positions of selected spacecraft from JPL HORIZONS and Project Pluto (Spektr-RG) for JD(UT)$JD_FIRSTIMAGE_FOR_PLANET_POSITIONS:" | tee -a transient_factory_test31.txt
+Positions of selected spacecraft from $SPACECRAFT_PROVIDERS:" | tee -a transient_factory_test31.txt
 cat spacecraft.txt | tee -a transient_factory_test31.txt
 ls -lh spacecraft.txt 2>&1 | tee -a transient_factory_test31.txt
 #echo "############################################################
@@ -6011,7 +6081,7 @@ echo "</pre>
 
 echo "</BODY></HTML>" >> transient_report/index.html
 
-for FILE_TO_REMOVE in planets.txt planets_header.txt comets.txt comets_header.txt moons.txt spacecraft.txt asassn_transients_list.txt tocp_transients_list.txt tns_transients_list.txt ;do
+for FILE_TO_REMOVE in planets.txt planets_header.txt comets.txt comets_header.txt moons.txt spacecraft.txt spacecraft_service.json spacecraft_horizons.txt asassn_transients_list.txt tocp_transients_list.txt tns_transients_list.txt ;do
  if [ -f "$FILE_TO_REMOVE" ];then
   rm -f "$FILE_TO_REMOVE"
  fi

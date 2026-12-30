@@ -113,10 +113,18 @@ def gaia_stars(directory, ra, dec):
     return np.array(stars, dtype=float).reshape(-1, 3)
 
 
-def measure(row, data, center, trail, stars, xy, pixel_to_sky, bad):
-    """Fit field stars and a moving Gaussian. All internal pixels are zero based."""
+def measure(row, data, center, trail, stars, xy, pixel_to_sky, bad, *,
+            minimum_snr=5., reference=False):
+    """Fit field stars and a Gaussian. All internal pixels are zero based.
+
+    A reference measurement returns signed S/N at a fixed sky coordinate
+    without selecting a peak or fitting a centroid. The paired worker can
+    lower the discovery floor when it also checks motion and both images.
+    """
     height, width = data.shape
     length = np.linalg.norm(trail)
+    if reference and length != 0:
+        raise ValueError('A reference measurement must be stationary')
     if length > 32:
         return 'long_trail'
     radius = 6 if length <= 3 else int(np.ceil(length/2)) + 6
@@ -230,14 +238,18 @@ def measure(row, data, center, trail, stars, xy, pixel_to_sky, bad):
     if not np.isfinite(signal + noise) or noise <= 0:
         return 'bad_pixels'
     snr = signal/noise
-    row['snr'] = round(snr, 2)
+    # Pair selection uses the unrounded value, including at the 5-sigma
+    # boundary where the permitted positional error changes.
+    row['snr'] = float(snr)
+    if reference:
+        return 'reference'
     zp = g[good] + 2.5*np.log10(np.maximum(1, flux(xy[good], False)))
     if scatter(zp) > 0.3:
         return 'poor_calibration'
     if not clear(center[None])[0]:
         return 'blended'
     row['mag_5sigma'] = round(np.median(zp) - 2.5*np.log10(5*noise), 2)
-    if snr < 5:
+    if snr < minimum_snr:
         return 'weak'
     r, z = stamps(center[None], True)
     fit = least_squares(lambda p: p[2]*profile(r[0]-p[:2], True)-z[0],
@@ -247,6 +259,7 @@ def measure(row, data, center, trail, stars, xy, pixel_to_sky, bad):
         return 'inspect'
     if not clean((center+offset)[None], strip)[0]:
         return 'bad_region'
+    row['detector_xy'] = (center+offset).tolist()
     ra, dec = pixel_to_sky(center-shift+offset)
     east = ((ra-row['pred_ra_deg']+180) % 360-180)*np.cos(np.radians(dec))*3600
     north = (dec-row['pred_dec_deg'])*3600
@@ -320,6 +333,9 @@ def inspect(path, ephem, catalog, calibration):
         xy = w.all_world2pix(stars[:, :2], 0) - lo if len(stars) else np.empty((0, 2))
         row['status'] = measure(row, data, center-lo, trail, stars, xy,
                                 lambda p: w.all_pix2world([p+lo], 0)[0], bad)
+        if 'snr' in row:
+            row['snr'] = round(row['snr'], 2)
+        row.pop('detector_xy', None)  # cutout coordinates are internal
         return row
 
 

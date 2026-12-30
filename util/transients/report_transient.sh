@@ -602,6 +602,11 @@ else
  PIX_DISTANCE_BETWEEN_SECOND_EPOCH_DETECTIONS_STRING="<font color=\"green\">$PIX_DISTANCE_BETWEEN_SECOND_EPOCH_DETECTIONS</font>"
 fi
 
+# Keep the two actual positions and times before clean_tmp_files removes them.
+if [ -n "$VAST_SPACECRAFT_URL" ] && [ -s spacecraft_service.json ];then
+ SPACECRAFT_DETECTIONS=$(paste -d ' ' "$REPORT_TRANSIENT_TMPFILE_JD" "$REPORT_TRANSIENT_TMPFILE_RA" "$REPORT_TRANSIENT_TMPFILE_DEC")
+fi
+
 # Remove temporary files in case the script will exit after the final check
 clean_tmp_files
 
@@ -749,6 +754,14 @@ if [ $SKIP_ALL_EXCLUSION_LISTS_FOR_THIS_TRANSIENT -eq 0 ] && [ -z "$THIS_IS_ARTI
    # SKIP_ALL_EXCLUSION_LISTS_FOR_THIS_TRANSIENT=1
    #fi
    STAR_IN_NEVEREXCLUDE_LIST_MESSAGE="<b><font color=\"red\">This object is listed in $EXCLUSION_LIST_FILE</font> "$(echo "$MATCH_OUTPUT" | grep "FOUND" | awk -F'FOUND' '{print $2}')"</b>"
+   # If the optional spacecraft service was used, compare each detection to the prediction for its own time.
+   # The note is for the reader of the report only: a slow spacecraft may look like a stationary transient.
+   if [ -n "${SPACECRAFT_DETECTIONS:-}" ];then
+    SPACECRAFT_SERVICE_NOTE=$(python3 -I util/spacecraft_service.py match spacecraft_service.json <<< "$SPACECRAFT_DETECTIONS")
+    if [ -n "$SPACECRAFT_SERVICE_NOTE" ];then
+     STAR_IN_NEVEREXCLUDE_LIST_MESSAGE="$STAR_IN_NEVEREXCLUDE_LIST_MESSAGE<br>$SPACECRAFT_SERVICE_NOTE"
+    fi
+   fi
   fi
  fi
 fi
