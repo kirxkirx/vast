@@ -215,8 +215,7 @@ run_job() {
  : > horizons.requests
  : > requests
  TIMEOUTCOMMAND='' JD_FIRSTIMAGE_FOR_PLANET_POSITIONS=2461402.57656 MPC_CODE=V36 VAST_SPACECRAFT_SITE=TTU \
-  VAST_SPACECRAFT_URL=https://spacecraft.invalid/cgi-bin/unmw/spacecraft.py VAST_SPACECRAFT_TIMEOUT=30 \
-  VAST_SPACECRAFT_STATE=state.json bash job.sh "$@" &>/dev/null
+  VAST_SPACECRAFT_TIMEOUT=30 bash job.sh "$@" &>/dev/null
  if grep -Eq 'WARNING|ERROR' transient_factory.log ;then
   echo 'A gap in the spacecraft service would be promoted to the nightly summary' >&2
   exit 1
@@ -285,7 +284,7 @@ PAIR='2461402.57656 2461402.57716'
 NEXT_PAIR='2461402.58000 2461402.58060'
 SPEKTR_R='08:12:58.200 +10:00:02.00 Spektr-R'
 SPEKTR_RG='05:50:20.376 +30:45:51.70 Spektr-RG'
-PROJECT_PLUTO_RG='05:50:20.40 +30:45:51.0 Spektr-RG'
+export VAST_SPACECRAFT_URL=https://spacecraft.invalid/cgi-bin/unmw/spacecraft.py VAST_SPACECRAFT_STATE=state.json
 # The image pairs below have to be split into two arguments.
 # shellcheck disable=SC2086
 {
@@ -351,8 +350,17 @@ PY
  fi
  check_candidate 05:53:56.54 +26:06:02.0 miss
 
+ # Recovery predictions are still informational and marked as uncertain.
+ service_reply r1 $PAIR warning_only warning_only 's/"end": 2461410.5/"end": 2461410.5, "nominal_end": 2461402.5, "recovery": true/g'
+ run_job "$PAIR"
+ positions_are "$SPEKTR_R" "$SPEKTR_RG"
+ requests_are 1 3 0
+ detections 87.588233 30.765000 87.588033 30.763444
+ check_candidate 05:50:21.15 +30:45:51.2 match
+ grep -Fq 'at JD 2461402.57716 (uncertain prediction for recovery only)' message.html
+
  # A damaged row never suppresses an unrelated target. A wrong station
- # or time invalidates the entire response and triggers the RG fallback.
+ # or time invalidates the entire response.
  for bad in 's/"ra_deg": 123[.][0-9]*/"ra_deg": NaN/g' 's/"norad": 37755/"norad": 44432/g' ;do
   service_reply r1 $PAIR warning_only warning_only "$bad"
   run_job "$PAIR"
@@ -362,48 +370,43 @@ PY
  for bad in 's/"TTU"/"V36"/' 's/2461402.57716/2461402.57717/' 's/"UTC"/"TDB"/' ;do
   service_reply r1 $PAIR warning_only warning_only "$bad"
   run_job "$PAIR"
-  positions_are "$PROJECT_PLUTO_RG"
-  requests_are 1 3 1
+  positions_are
+  requests_are 1 3 0
   grep -q 'Malformed reply' transient_factory.log
  done
  service_reply r1 $PAIR warning_only warning_only
 
- # The next field in the same job, two passes. Both the service and Project Pluto are down.
- # HORIZONS is not asked again and nothing else remains from the previous field.
+ # The service goes down on the next field. Keep just the cached HORIZONS positions.
  run_job "$PAIR" "$NEXT_PAIR" "$NEXT_PAIR"
  positions_are
- requests_are 2 3 1
- grep -q 'JD%202461402.58000&' requests
+ requests_are 2 3 0
  grep -q 'Spektr-R from the spacecraft service spacecraft.invalid for JD 2461402.58000 2461402.58060 at TTU. The service returned an HTTP error.' transient_factory.log
+ grep -q 'Spektr-RG from the spacecraft service spacecraft.invalid for JD 2461402.58000 2461402.58060 at TTU. The service returned an HTTP error.' transient_factory.log
  detections 87.588233 30.765000 87.588033 30.763444
  check_candidate 05:50:21.15 +30:45:51.2 miss
 
- # The other jobs do not repeat the failed request to Project Pluto for a while
- run_job "$NEXT_PAIR"
- requests_are 1 3 0
- grep -q 'Spektr-RG check skipped for JD 2461402.58000 at V36' transient_factory.log
- touch -t 202001010000 state.json.projectpluto_failed
- run_job "$NEXT_PAIR"
- requests_are 1 3 1
-
- # Project Pluto replaces the service while it is down
- rm service_2461402.57716 state.json.projectpluto_failed
+ # Never fill a service gap with Project Pluto, even when it would return a position.
+ rm service_2461402.57716
  run_job "$PAIR"
- positions_are "$PROJECT_PLUTO_RG"
- requests_are 1 3 1
- providers_are 'JPL HORIZONS (JWST, Euclid, Roman, JD 2461402.57656), Project Pluto (Spektr-RG, JD 2461402.57656)'
+ positions_are
+ requests_are 1 3 0
+ providers_are 'JPL HORIZONS (JWST, Euclid, Roman, JD 2461402.57656)'
+ rm spacecraft_service.json
+ providers_are 'the configured providers (spacecraft service details unavailable)'
 
- # The orbit is valid for one of the images. Ask Project Pluto only about the other one.
+ # If just one image has a position, use it and report the missing prediction.
  service_reply r1 $PAIR outside_validity warning_only
  run_job "$PAIR"
- positions_are "$SPEKTR_R" '05:50:20.352 +30:45:52.40 Spektr-RG' "$PROJECT_PLUTO_RG"
- requests_are 1 3 1
+ positions_are "$SPEKTR_R" '05:50:20.352 +30:45:52.40 Spektr-RG'
+ requests_are 1 3 0
+ check_candidate 05:50:21.15 +30:45:51.2 match
+ grep -Fq 'no prediction at JD 2461402.57656, 10.8 arcsec' message.html
  service_reply r1 $PAIR warning_only outside_validity
  run_job "$PAIR"
  positions_are "$SPEKTR_R" '05:50:20.400 +30:45:51.00 Spektr-RG'
- requests_are 1 3 1
- grep -q 'JD%202461402.57716&' requests
- rm state.json.projectpluto_failed
+ requests_are 1 3 0
+ check_candidate 05:50:21.15 +30:45:51.2 match
+ grep -Fq 'at JD 2461402.57656, no prediction at JD 2461402.57716' message.html
 
  # Ask nobody about a suspended orbit, even if the service is down later, until there is a newer release
  service_reply r2 $PAIR suspended suspended \
@@ -423,20 +426,29 @@ PY
  service_reply r3 $PAIR warning_only warning_only
  run_job "$PAIR"
  positions_are "$SPEKTR_R" "$SPEKTR_RG"
+ requests_are 1 3 0
  rm service_2461402.57716
  run_job "$PAIR"
- positions_are "$PROJECT_PLUTO_RG"
+ positions_are
+ requests_are 1 3 0
 
  # Artificial star tests and observers away from the Earth do not need the service
  THIS_IS_ARTIFICIAL_STAR_TEST_DO_NO_ONLINE_VSX_SEARCH=1 run_job "$PAIR"
  test ! -e spacecraft.txt
  requests_are 0 0 0
- export VAST_SPACECRAFT_URL=https://spacecraft.invalid/cgi-bin/unmw/spacecraft.py VAST_SPACECRAFT_STATE=state.json
  MPC_CODE=500@-234 util/spacecraft.sh $PAIR > list
  requests_are 0 3 0
  # One time and an ordinary observatory
  MPC_CODE=C32@399 util/spacecraft.sh 2461402.57656 > list 2>/dev/null
  grep -q 'site=C32&jd=2461402.57656$' service.requests
+ requests_are 1 6 0
+
+ # A reused list containing old Spektr positions cannot fill a gap, even if the client fails.
+ cp horizons.expected cached.txt
+ printf '%s\n' "$SPEKTR_R" "$SPEKTR_RG" >> cached.txt
+ MPC_CODE=V36 VAST_SPACECRAFT_HORIZONS_LIST=cached.txt util/spacecraft.sh 2461402.57656 bad-jd > list 2>/dev/null
+ diff -u horizons.expected list
+ requests_are 1 6 0
 }
 # The settings of both TTU cameras choose the site. The files of the service are removed with the others.
 grep -q '^unset VAST_SPACECRAFT_SITE$' util/transients/transient_factory_test31.sh

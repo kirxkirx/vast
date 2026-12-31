@@ -4249,8 +4249,7 @@ SECOND_EPOCH__SECOND_IMAGE=$SECOND_EPOCH__SECOND_IMAGE" | tee -a transient_facto
     if [ -n "$JD_SPACECRAFT_FIRST" ] && [ -n "$JD_SPACECRAFT_SECOND" ];then
      echo "Discovery image pair JD(UT) for spacecraft positions $JD_SPACECRAFT_FIRST $JD_SPACECRAFT_SECOND" | tee -a transient_factory_test31.txt
      (
-      # Keep the original one HORIZONS lookup per job. Only the NMW
-      # service and its possible Spektr-RG fallback vary between fields.
+      # Ask HORIZONS once per job and the spacecraft service once per image pair.
       export VAST_SPACECRAFT_LOG=transient_factory.log VAST_SPACECRAFT_SIDECAR=spacecraft_service.json
       export VAST_SPACECRAFT_HORIZONS_LIST=spacecraft_horizons.txt
       if $TIMEOUTCOMMAND util/spacecraft.sh "$JD_SPACECRAFT_FIRST" "$JD_SPACECRAFT_SECOND" > spacecraft.txt.tmp ;then
@@ -5975,6 +5974,8 @@ ls -lh moons.txt 2>&1 | tee -a transient_factory_test31.txt
 SPACECRAFT_PROVIDERS="JPL HORIZONS and Project Pluto (Spektr-RG) for JD(UT)$JD_FIRSTIMAGE_FOR_PLANET_POSITIONS"
 if [ -s spacecraft_service.json ];then
  SPACECRAFT_PROVIDERS=$(python3 -I util/spacecraft_service.py providers spacecraft_service.json spacecraft.txt "$JD_FIRSTIMAGE_FOR_PLANET_POSITIONS")
+elif [ -n "$VAST_SPACECRAFT_URL" ];then
+ SPACECRAFT_PROVIDERS="the configured providers (spacecraft service details unavailable)"
 fi
 echo "############################################################
 Positions of selected spacecraft from $SPACECRAFT_PROVIDERS:" | tee -a transient_factory_test31.txt

@@ -62,7 +62,8 @@ class ReplyTest(unittest.TestCase):
                 (row + ('cospar',), '2011-037A'), (row + ('cospar',), '2019-040B'),
                 (row + ('ra_deg',), math.nan), (row + ('ra_deg',), 1.5286), (row + ('dec_deg',), 90.5),
                 (row + ('dec_deg',), '30.76'), (row + ('ra',), '05:50:20'), (row + ('dec',), '+30:45:61.00'),
-                (row + ('distance_km',), math.inf), (row + ('start',), None)):
+                (row + ('distance_km',), math.inf), (row + ('start',), None),
+                (row + ('recovery',), 'false'), (row + ('nominal_end',), math.nan)):
             with self.subTest(path=path, value=value):
                 data = reply()
                 item = data
@@ -193,13 +194,12 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.server.paths, ['/spacecraft.py?site=TTU&jd=2461402.57656'])
 
     def test_partial_coverage(self):
-        for i, (statuses, expected) in enumerate(((('outside_validity', VALID), 10), ((VALID, 'degraded'), 11),
-                                                  (('outside_validity', 'outside_validity'), 10),
-                                                  (('outside_validity', 'suspended'), 0))):
+        for i, statuses in enumerate((('outside_validity', VALID), (VALID, 'degraded'),
+                                      ('outside_validity', 'outside_validity'), ('outside_validity', 'suspended'))):
             with self.subTest(statuses=statuses):
                 self.answer(reply(statuses))
                 status, output = self.query(VAST_SPACECRAFT_STATE=str(self.work/f'state{i}.json'))
-                self.assertEqual(status, expected)
+                self.assertEqual(status, 0)
                 self.assertTrue(output.startswith(SPEKTR_R))
                 self.assertEqual('Spektr-RG' in output, VALID in statuses)
                 log = self.log()
@@ -207,7 +207,7 @@ class ServiceTest(unittest.TestCase):
                 self.assertNotIn('Spektr-R from', log)
 
     def check_gap(self, reason, result):
-        self.assertEqual(result, (10, ''))
+        self.assertEqual(result, (0, ''))
         log = self.log()
         for text in ('Spektr-R from', 'Spektr-RG from', 'JD ' + ' '.join(JD), reason):
             self.assertIn(text, log)
@@ -256,9 +256,9 @@ class ServiceTest(unittest.TestCase):
         self.answer(reply(release='r3', latest='2026-12-30'))
         self.assertEqual(self.query(), (0, SPEKTR_R + SPEKTR_RG))
         self.answer(b'', status=503)
-        self.assertEqual(self.query(), (10, ''))
+        self.assertEqual(self.query(), (0, ''))
         (self.work/'state.json').write_text('{')
-        self.assertEqual(self.query(), (10, ''))
+        self.assertEqual(self.query(), (0, ''))
 
     def install(self, name):
         """Make a download program that saves its arguments and prints a good reply."""
@@ -307,6 +307,7 @@ class ServiceTest(unittest.TestCase):
         self.assertIn('10.4 arcsec (E +10.0, N +3.0) at JD 2461402.57656, '
                       '10.8 arcsec (E +10.0, N -4.0) at JD 2461402.57716', note)
         self.assertIn('Station TTU, orbit release r1, latest observation 2026-12-27, forecast', note)
+        self.assertNotIn('recovery', note)
         self.assertNotIn('2011-037A', note)
         self.assertEqual(self.match(self.near(0, 0, 1900), self.near(1, 0, 1900)), '')
         self.assertEqual(self.match(('2461402.6', 87.585, 30.764)), '')
@@ -316,6 +317,20 @@ class ServiceTest(unittest.TestCase):
         self.answer(b'', status=503)
         self.query()
         self.assertEqual(self.match(*pair), '')
+
+    def test_recovery_predictions(self):
+        data = reply()
+        for i, epoch in enumerate(data['epochs']):
+            epoch['targets'][1].update(recovery=bool(i), nominal_end=float(JD[0]) + 0.5/86400)
+        self.answer(data)
+        self.assertEqual(self.query(), (0, SPEKTR_R + SPEKTR_RG))
+        note = self.match(self.near(0, 0, 0), self.near(1, 0, 0))
+        self.assertIn('at JD 2461402.57656, ', note)
+        self.assertIn('at JD 2461402.57716 (uncertain prediction for recovery only)', note)
+        # The nominal first image is inside the forecast, but this detector row is just beyond it.
+        row = f'2461402.57657134 87.585 30.764166667 {JD[0]}\n'
+        note = self.run_client('match', str(self.work/'sidecar.json'), detections=row)[1]
+        self.assertIn('at JD 2461402.576571 (uncertain prediction for recovery only)', note)
 
     def test_row_time_needs_the_same_frame_and_valid_orbit(self):
         data = reply()
@@ -335,12 +350,11 @@ class ServiceTest(unittest.TestCase):
     def test_providers(self):
         self.answer(reply(('outside_validity', 'outside_validity')))
         positions = self.query()[1]
-        (self.work/'list').write_text('05:31:28.54 +12:10:23.1 JWST\n' + positions
-                                      + '05:50:20.40 +30:45:51.0 Spektr-RG\n')
+        (self.work/'list').write_text('05:31:28.54 +12:10:23.1 JWST\n' + positions)
         self.assertEqual(
             self.run_client('providers', str(self.work/'sidecar.json'), str(self.work/'list')),
             (0, 'JPL HORIZONS (JWST), spacecraft service 127.0.0.1 (Spektr-R, station TTU, release r1, '
-                'JD 2461402.57656 2461402.57716), Project Pluto (Spektr-RG, JD 2461402.57656)\n'))
+                'JD 2461402.57656 2461402.57716)\n'))
 
 
 if __name__ == '__main__':

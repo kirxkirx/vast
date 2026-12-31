@@ -9,9 +9,7 @@
 util/spacecraft.sh runs the query if VAST_SPACECRAFT_URL is set. The positions only add a note
 to a nearby transient candidate. They are never a reason to reject it.
 
-Exit status of the query: 0 if there is no need to ask another provider about Spektr-RG,
-because its positions are valid or its orbit is suspended. Otherwise 10 plus the number
-(0, 1...) of the first epoch without a position.
+The query logs gaps and returns success even if neither spacecraft has a position.
 
 Optional settings:
  VAST_CURL_PROXY          additional curl arguments
@@ -34,7 +32,6 @@ from urllib.parse import urlencode, urlsplit
 
 # COSPAR IDs identify the targets. The catalog numbers are labels to cross-check the reply.
 TARGETS = {'2011-037A': (37755, 'Spektr-R'), '2019-040A': (44432, 'Spektr-RG')}
-SPEKTR_RG = '2019-040A'
 VALID = 'warning_only'  # the only status with a usable position
 MAX_REPLY_BYTES = 1024*1024
 MATCH_RADIUS_ARCSEC = 1800  # the same as in util/transients/report_transient.sh
@@ -134,7 +131,11 @@ def prediction(row, jd):
         raise ValueError('inconsistent coordinates')
     if row.get('uncertainty_arcsec') is not None:
         number(row['uncertainty_arcsec'], 0, MATCH_RADIUS_ARCSEC)
+    recovery = row.get('recovery', False)
+    if not isinstance(recovery, bool):
+        raise ValueError('invalid recovery flag')
     return {**kept, 'ra_deg': ra, 'dec_deg': dec, 'end': row['end'],
+            'recovery': recovery, 'nominal_end': number(row.get('nominal_end', row['end']), 0, 1e7),
             'east_as_min': number(row['east_as_min'], -1e6, 1e6),
             'north_as_min': number(row['north_as_min'], -1e6, 1e6),
             'distance_km': number(row['distance_km'], 1, 1e9)}
@@ -389,11 +390,6 @@ def query(site, stamps):
                 warn(f'no position of {name} from the spacecraft service {host} '
                      f'for JD {times} at {site}. {reason}')
 
-    statuses = [epoch['status'] for epoch in result[SPEKTR_RG]]
-    if 'suspended' not in statuses:
-        for i, status in enumerate(statuses):
-            if status != VALID:
-                return 10 + i
     return 0
 
 
@@ -430,6 +426,9 @@ def match(path):
                         and 0 <= (jd - image_jd)*86400 < 1.5 and jd < epoch.get('end', math.inf)):
                     east, north, distance = offset((ra, dec), position_at(epoch, jd))
                     text = f'{distance:.1f} arcsec (E {east:+.1f}, N {north:+.1f}) at JD {stamp}'
+                    # The TTU row correction can move a detection past the nominal forecast.
+                    if epoch.get('recovery') or jd >= epoch.get('nominal_end', math.inf):
+                        text += ' (uncertain prediction for recovery only)'
                     nearest, orbit = min(nearest, distance), epoch
             offsets.append(text)
         if nearest <= MATCH_RADIUS_ARCSEC:
@@ -447,28 +446,20 @@ def providers(path, list_path, horizons_jd=None):
     with open(path, encoding='ascii') as stream:
         saved = json.load(stream)
     service = f'spacecraft service {saved["service"]}'
-    names = {'JPL HORIZONS': [], service: [], 'Project Pluto': []}
+    names = {'JPL HORIZONS': [], service: []}
     with open(list_path, encoding='ascii', errors='replace') as stream:
         for fields in (line.split() for line in stream):
             if len(fields) != 3:
                 continue
             target = saved['targets'].get(fields[2])
             if target is None:
-                provider = 'JPL HORIZONS'
+                names['JPL HORIZONS'].append(fields[2])
             elif target['position'] == ' '.join(fields[:2]):
-                provider = service
-            else:
-                provider = 'Project Pluto'
-            names[provider].append(fields[2])
+                names[service].append(fields[2])
     details = {service: f', station {saved["site"]}, release {saved["release"]}, '
                         f'JD {" ".join(saved["jd"])}'}
     if horizons_jd:
         details['JPL HORIZONS'] = f', JD {horizons_jd}'
-    if names['Project Pluto']:
-        epochs = saved['targets']['Spektr-RG']['epochs']
-        missing = next((jd for jd, epoch in zip(saved['jd'], epochs) if epoch['status'] != VALID), None)
-        if missing:
-            details['Project Pluto'] = f', JD {missing}'
     print(', '.join(f'{provider} ({", ".join(found)}{details.get(provider, "")})'
                     for provider, found in names.items() if found) or 'no provider')
     return 0
