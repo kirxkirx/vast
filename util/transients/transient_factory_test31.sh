@@ -4984,6 +4984,18 @@ util/solve_plate_with_UCAC5 --iterations $UCAC5_PLATESOLVE_ITERATIONS $REFERENCE
   fi
 
   record_timing "    MAGCAL_SANITY_CHECK" "$MAGCAL_SANITY_CHECK_START_UNIXSEC"
+
+  # Keep a common JD per frame until all photometry and calibration are
+  # complete. The TTU lightcurves now get the UTC midpoint at each source's Y.
+  case "${CAMERA_SETTINGS:-}" in
+   TTUQ1b1x1|TTUQ2b1x1)
+    python3 util/correct_qhy600_timestamps.py 2>&1 | tee -a transient_factory_test31.txt transient_factory.log
+    if [ "${PIPESTATUS[0]}" -ne 0 ];then
+     echo "Warning: QHY600 timestamp correction did not complete for $FIELD" | tee -a transient_factory_test31.txt transient_factory.log
+    fi
+    ;;
+  esac
+
   ################## Quality cuts applied to calibrated magnitudes of the candidate transients ##################
   CANDIDATE_FILTERING_TOTAL_START_UNIXSEC=$(date +%s)
   FILTER_START_UNIXSEC=$(date +%s)

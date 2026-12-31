@@ -1,4 +1,6 @@
+#!/usr/bin/env python3
 """Offline tests for the TTU Spektr-R recorder."""
+from datetime import datetime
 import json
 from pathlib import Path
 import tempfile
@@ -71,6 +73,7 @@ class RecorderTest(SyntheticField):
             expired = rec.inspect(self.image(22), self.tab, 'test', self.folder)
         self.assertEqual(row['status'], 'candidate')
         self.assertTrue(row['mid_utc'].endswith('05:10.000000'))
+        self.assertEqual(row['timing_offset_s'], 0)
         self.assertAlmostEqual(row['rate_as_min'], 10, places=2)
         self.assertAlmostEqual(row['east_resid_as'], -1.5, delta=.4)
         self.assertAlmostEqual(row['mag_G_like'], 13.81, delta=.1)
@@ -92,6 +95,26 @@ class RecorderTest(SyntheticField):
         self.assertEqual(len(out.read_bytes().splitlines()), 4)
         rec.save(out, [dict(row, status='bad_region')])
         self.assertEqual(out.read_bytes(), rec.mpc_pair(q2).encode('ascii'))
+
+    def test_measured_detector_row_sets_epoch_and_prediction(self):
+        path = self.image()
+        # Shift all pixels one row relative to the WCS. The fitted detector
+        # row is near 202, distinct from the predicted row and cutout row.
+        with fits.open(path, mode='update') as hdus:
+            hdus[0].data[:] = np.roll(hdus[0].data, 1, axis=0)
+        with patch.object(rec, 'eligible', return_value=True), \
+                patch.object(rec, 'gaia_stars', return_value=self.stars):
+            row = rec.inspect(path, self.tab, 'test', self.folder)
+        self.assertEqual(row['status'], 'candidate')
+        self.assertAlmostEqual(row['detector_y'], 202, delta=.1)
+        offset = .98 + .000085*(row['detector_y']-3194.5)
+        nominal = datetime(2026, 12, 28, 9, 5, 10)
+        self.assertAlmostEqual((datetime.fromisoformat(row['mid_utc'])-nominal).total_seconds(),
+                               offset, delta=1.e-6)
+        self.assertAlmostEqual(row['pred_dec_deg'], 4 + offset*10/60/3600, places=8)
+        self.assertAlmostEqual(row['north_resid_as'], (row['dec_deg']-row['pred_dec_deg'])*3600,
+                               delta=.005)
+        self.assertEqual(row['start_utc'], self.h['DATE-OBS'])
 
     def test_mpc_columns_and_rounding(self):
         row = dict(mid_utc='2026-12-06T07:24:42.244056', ra_deg=109.1570241,
@@ -198,6 +221,35 @@ class RecorderTest(SyntheticField):
         with patch.object(rec, 'gaia_stars', return_value=self.stars):
             masked = rec.inspect(path, rec.Ephemeris(self.ephem), 'test', self.folder)
         self.assertEqual(masked['status'], 'bad_region')
+
+    def test_resolved_ramp_uses_mean_of_the_measured_shutter_edges(self):
+        # Increasing brightness displaces the intensity centroid by 1.25 px.
+        # Solve for the row at which each shutter sweep crosses this track.
+        speed = 1.25  # pixels per second
+        dt = (np.array([-10., 10.]) + rec.correction_seconds(201))/(1-85e-6*speed)
+        ends = 200 + speed*dt
+        data = self.background + np.random.default_rng(521).normal(0, 7, self.background.shape)
+        for u in (np.arange(250)+.5)/250:
+            data += 10*(.7+.6*u)*self.psf(200, ends[0]+u*np.ptp(ends))
+        path = self.folder/'ramp.fits'
+        self.h['DATE-OBS'] = '2026-12-28T09:05:00'
+        fits.PrimaryHDU(data.astype('uint16'), self.h).writeto(path)
+        with self.ephem.open('w') as f:
+            print('UTC,RA_deg,Dec_deg', file=f)
+            for minute in [0, 5, 10, 15]:
+                print(f'2026-12-28T09:{minute:02d}:10Z,0,{4+(minute-5)*.125}', file=f)
+        with patch.object(rec, 'eligible', return_value=True), \
+                patch.object(rec, 'gaia_stars', return_value=self.stars):
+            row = rec.inspect(path, rec.Ephemeris(self.ephem), 'test', self.folder)
+        self.assertEqual(row['status'], 'trail_review')
+        measured = np.array(row['detector_endpoints'])[:, 1]
+        np.testing.assert_allclose(measured, ends+1, atol=.3)
+        self.assertAlmostEqual(row['detector_y'], np.mean(measured), places=8)
+        edge_delay = np.mean([rec.correction_seconds(y) for y in measured])
+        nominal = datetime(2026, 12, 28, 9, 5, 10)
+        self.assertAlmostEqual((datetime.fromisoformat(row['mid_utc'])-nominal).total_seconds(),
+                               edge_delay, delta=1.e-6)
+        self.assertAlmostEqual(row['north_resid_as'], 0., delta=1.)
 
 
 if __name__ == '__main__':

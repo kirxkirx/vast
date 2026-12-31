@@ -104,6 +104,12 @@ class ReplyTest(unittest.TestCase):
         self.assertAlmostEqual(east, 7.2*math.cos(math.radians(10.001)), places=3)
         self.assertAlmostEqual(north, 3.6, places=3)
         self.assertAlmostEqual(distance, math.hypot(east, north), places=3)
+        epoch = dict(ra_deg=359.9999, dec_deg=80, jd=float(JD[0]), east_as_min=120, north_as_min=-60)
+        moved = client.position_at(epoch, epoch['jd'] + 1/86400)
+        self.assertLess(moved[0], 1)
+        east, north, _ = client.offset(moved, (359.9999, 80))
+        self.assertAlmostEqual(east, 2, places=3)
+        self.assertAlmostEqual(north, -1, places=3)
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -310,6 +316,21 @@ class ServiceTest(unittest.TestCase):
         self.answer(b'', status=503)
         self.query()
         self.assertEqual(self.match(*pair), '')
+
+    def test_row_time_needs_the_same_frame_and_valid_orbit(self):
+        data = reply()
+        data['epochs'][1]['targets'][1]['end'] = float(JD[1]) + 0.5/86400
+        self.answer(data)
+        self.query()
+
+        def note(image_jd):
+            detections = (f'2461402.57657134 87.585 30.764166667 {image_jd}\n'
+                          f'2461402.57717134 87.5848 30.764566667 {JD[1]}\n')
+            return self.run_client('match', str(self.work/'sidecar.json'), detections=detections)[1]
+
+        self.assertIn('at JD 2461402.576571, no prediction at JD 2461402.577171', note(JD[0]))
+        self.assertEqual(note('2461402.576561'), '')  # nearby, but a different image
+        self.assertEqual(len(self.server.paths), 1)
 
     def test_providers(self):
         self.answer(reply(('outside_validity', 'outside_validity')))

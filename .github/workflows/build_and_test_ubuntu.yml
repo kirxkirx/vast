@@ -81,10 +81,10 @@ jobs:
         run: sudo apt-get install libpng-dev
       - name: Install ghostscript
         run: sudo apt-get install ghostscript
-      - name: Install astropy (Python)
+      - name: Install astropy and scipy (Python)
         run: |
           sudo apt-get install python3-pip
-          pip3 install astropy
+          pip3 install astropy scipy
           python3 -c "import astropy; print(astropy.__version__)"
       - name: Install sympy for SIP-PV conversion test (Python)
         run: |

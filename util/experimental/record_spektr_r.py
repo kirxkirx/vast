@@ -10,10 +10,13 @@ full-frame 1x1 Q1/Q2 images. The calibration directory must contain each
 camera's TTUQ1b1x1/TTUQ1_bad_region.lst or TTUQ2b1x1/TTUQ2_bad_region.lst.
 Requires Astropy, NumPy, SciPy and VaST local_star_catalog with Gaia DR2.
 
-Only isolated detections with S/N >= 5 and motion <= 3 pixels enter the
-ASCII MPC file. Inspect them before sharing. Keep the adjacent .jsonl
-processing log for incremental runs. It stores the latest result per
-exposure, including rejected images and longer trails.
+The standalone recorder exports isolated short detections with S/N >= 5
+to MPC. It also fits both ends of resolved trails and logs one geometric
+midpoint per exposure. The survey worker requires an independently
+confirmed pair before exporting those midpoints. Keep the adjacent .jsonl
+processing log for incremental runs. On eligible TTU
+frames the MPC epoch includes the QHY600 timing correction at the fitted
+detector row. The original DATE-OBS and camera still identify the exposure.
 """
 import argparse
 from collections import Counter
@@ -38,8 +41,17 @@ from scipy.optimize import least_squares
 from scipy.spatial import cKDTree
 from scipy.special import erf
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+try:
+    from correct_qhy600_timestamps import correction_seconds, eligible
+finally:
+    sys.path.pop(0)  # VaST's util/spacecraft_service.py must not shadow the UNMW package.
+
 CATALOG = Path(__file__).resolve().parents[2] / 'lib/catalogs/local_star_catalog'
 CAMERAS = {'QHY600M-TTU1': 'TTUQ1', 'QHY600M-TTU2': 'TTUQ2'}
+# TTU search window. The 2027 Spektr-R visibility calculation reached
+# 74 pixels in 20 s. UNMW also uses this bound for coverage and validation.
+MAX_TRAIL_PX = 80
 
 
 def calibration_root():
@@ -83,6 +95,14 @@ def scatter(x):
     return 1.4826 * np.median(np.abs(x - np.median(x)))
 
 
+def nominal_midpoint(header):
+    """Keep the original UTC exposure identity, independent of any measured row."""
+    # N.I.N.A. uses seven fractional digits. Keep the first six as before,
+    # including on Python 3.10 where fromisoformat only accepts three or six.
+    start = datetime.fromisoformat(header['DATE-OBS'].rstrip('Z')[:26])
+    return start + timedelta(seconds=float(header['EXPTIME'])/2)
+
+
 class Ephemeris:
     def __init__(self, path):
         self.digest = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -114,8 +134,8 @@ def gaia_stars(directory, ra, dec):
 
 
 def measure(row, data, center, trail, stars, xy, pixel_to_sky, bad, *,
-            minimum_snr=5., reference=False):
-    """Fit field stars and a Gaussian. All internal pixels are zero based.
+            minimum_snr=5., reference=False, search_px=8.):
+    """Fit field stars and a point source or trail. Internal pixels are zero based.
 
     A reference measurement returns signed S/N at a fixed sky coordinate
     without selecting a peak or fitting a centroid. The paired worker can
@@ -125,36 +145,27 @@ def measure(row, data, center, trail, stars, xy, pixel_to_sky, bad, *,
     length = np.linalg.norm(trail)
     if reference and length != 0:
         raise ValueError('A reference measurement must be stationary')
-    if length > 32:
+    if length > MAX_TRAIL_PX:
         return 'long_trail'
-    radius = 6 if length <= 3 else int(np.ceil(length/2)) + 6
-    if np.any(center < radius+4) or np.any(center >= np.array([width, height])-radius-4):
+    if np.any(center < 10) or np.any(center >= np.array([width, height])-10):
         return 'edge'
     # Subtract local background independently in every stamp.
     grid = np.mgrid[-6:7, -6:7][::-1].reshape(2, -1).T
 
     along = trail / max(length, 1.e-8)
-    # Use a strip around the whole segment for elongated trails.
-    large = np.mgrid[-radius:radius+1, -radius:radius+1][::-1].reshape(2, -1).T
-    dist = np.linalg.norm(large - np.clip(large @ along, -length/2, length/2)[:, None]*along, axis=1)
-    strip = large[dist <= 6.5] if radius > 6 else grid
-
     def clean(points, footprint):
         # Reject any stamp touching the detector mask, including its sky pixels.
         ij = np.rint(points).astype(int)[:, None, :] + footprint
         return ~bad[ij[:, :, 1], ij[:, :, 0]].any(axis=1)
 
-    if not clean(center[None], strip)[0]:
+    if length <= 3 and not clean(center[None], grid)[0]:
         return 'bad_region'
 
-    def stamps(points, moving=False):
-        ij = np.rint(points).astype(int)[:, None, :] + (strip if moving else grid)
+    def stamps(points):
+        ij = np.rint(points).astype(int)[:, None, :] + grid
         r = ij - points[:, None, :]
         z = data[ij[:, :, 1], ij[:, :, 0]]
-        rel = r
-        if moving and radius > 6:
-            rel = r - np.clip(r @ along, -length/2, length/2)[..., None]*along
-        bg = np.nanmedian(np.where((rel*rel).sum(axis=2) > 16, z, np.nan), axis=1)
+        bg = np.nanmedian(np.where((r*r).sum(axis=2) > 16, z, np.nan), axis=1)
         return r, z - bg[:, None]
 
     g = stars[:, 2]
@@ -191,7 +202,7 @@ def measure(row, data, center, trail, stars, xy, pixel_to_sky, bad, *,
         return 'poor_wcs'
     center = center + shift
     xy = xy + shift
-    if not clean(center[None], strip)[0]:
+    if length <= 3 and not clean(center[None], grid)[0]:
         return 'bad_region'
     good = np.asarray(good)[clean(xy[good], grid)]
     row['nref'] = len(good)
@@ -213,9 +224,35 @@ def measure(row, data, center, trail, stars, xy, pixel_to_sky, bad, *,
         return np.exp(-0.5*(cross/sigma)**2) * ends*sigma*np.sqrt(np.pi/2)/length
 
     def flux(points, moving):
-        r, z = stamps(points, moving)
+        r, z = stamps(points)
         p = profile(r, moving)
         return (z*p).sum(axis=1)/(p*p).sum(axis=1)
+
+    if not reference:
+        zp = g[good] + 2.5*np.log10(np.maximum(1, flux(xy[good], False)))
+        if scatter(zp) > .3:
+            return 'poor_calibration'
+
+    def record(position, signal):
+        row['detector_xy'] = position.tolist()
+        ra, dec = pixel_to_sky(position-shift)
+        row.update(ra_deg=round(ra, 7), dec_deg=round(dec, 7),
+                   mag_G_like=round(np.median(zp)-2.5*np.log10(signal), 2),
+                   mag_err=round(np.hypot(1.086/row['snr'], scatter(zp)), 2))
+        residuals(row, ra, dec)
+        return 'candidate'
+
+    if length > 3:
+        from spacecraft_trails import fit_trail
+        fit = fit_trail(data, center, trail, xy, g, sigma, bad,
+                        minimum_snr=minimum_snr, search_px=search_px)
+        status = fit.pop('status')
+        row.update(fit)
+        if status != 'candidate':
+            return status
+        # Both shutter edges have equal weight even if the brightness varies.
+        row['mag_5sigma'] = round(np.median(zp)-2.5*np.log10(5*row['noise']), 2)
+        return record(np.mean(row['endpoints_xy'], axis=0), row['flux'])
 
     def clear(points):
         mask = np.ones(len(points), dtype=bool)
@@ -225,10 +262,10 @@ def measure(row, data, center, trail, stars, xy, pixel_to_sky, bad, *,
                 mask &= tree.query(points+step*trail)[0] > max(2.8, radius*sigma)
         return mask
 
-    margin = radius + 4
+    margin = 10
     controls = np.random.default_rng(18).uniform(
         [margin, margin], [width-margin, height-margin], (1200, 2))
-    controls = controls[clean(controls, strip)]
+    controls = controls[clean(controls, grid)]
     sky = controls[clear(controls) & (np.linalg.norm(controls-center, axis=1) > length+10)]
     if len(sky) < 80:
         return 'crowded'
@@ -243,31 +280,26 @@ def measure(row, data, center, trail, stars, xy, pixel_to_sky, bad, *,
     row['snr'] = float(snr)
     if reference:
         return 'reference'
-    zp = g[good] + 2.5*np.log10(np.maximum(1, flux(xy[good], False)))
-    if scatter(zp) > 0.3:
-        return 'poor_calibration'
     if not clear(center[None])[0]:
         return 'blended'
     row['mag_5sigma'] = round(np.median(zp) - 2.5*np.log10(5*noise), 2)
     if snr < minimum_snr:
         return 'weak'
-    r, z = stamps(center[None], True)
+    r, z = stamps(center[None])
     fit = least_squares(lambda p: p[2]*profile(r[0]-p[:2], True)-z[0],
                         [0, 0, signal], bounds=([-2, -2, 0], [2, 2, np.inf]))
     offset = fit.x[:2]
     if not fit.success or np.linalg.norm(offset) > 1.5 or z.max() > 50000:
         return 'inspect'
-    if not clean((center+offset)[None], strip)[0]:
+    if not clean((center+offset)[None], grid)[0]:
         return 'bad_region'
-    row['detector_xy'] = (center+offset).tolist()
-    ra, dec = pixel_to_sky(center-shift+offset)
+    return record(center+offset, signal)
+
+
+def residuals(row, ra, dec):
     east = ((ra-row['pred_ra_deg']+180) % 360-180)*np.cos(np.radians(dec))*3600
     north = (dec-row['pred_dec_deg'])*3600
-    row.update(ra_deg=round(ra, 7), dec_deg=round(dec, 7),
-               east_resid_as=round(east, 2), north_resid_as=round(north, 2),
-               mag_G_like=round(np.median(zp) - 2.5*np.log10(signal), 2),
-               mag_err=round(np.hypot(1.086/snr, scatter(zp)), 2))
-    return 'candidate' if length <= 3 else 'trail_review'
+    row.update(east_resid_as=round(east, 2), north_resid_as=round(north, 2))
 
 
 def inspect(path, ephem, catalog, calibration):
@@ -284,36 +316,50 @@ def inspect(path, ephem, catalog, calibration):
         exp = float(h['EXPTIME'])
         if not np.isfinite(exp) or exp <= 0:
             raise ValueError('invalid exposure duration')
-        start = Time(h['DATE-OBS'], format='isot', scale='utc')
-        times = start.unix + exp*np.array([0, .5, 1])
+        nominal = nominal_midpoint(h)
+        times = Time(nominal, scale='utc').unix + exp*np.array([-.5, 0, .5])
+        correct = eligible(h)
         row = dict(camera=h['TELESCOP'], field=h.get('OBJECT', ''), start_utc=h['DATE-OBS'],
-                   mid_utc=Time(times[1], format='unix', precision=6).utc.isot,
                    exposure_s=exp, timing_allowance_s=1, date_avg=h.get('DATE-AVG', ''),
-                   row_us=float(h['QHY_LP'])/1000 if 'QHY_LP' in h else '',
+                   timing='applied' if correct else 'skipped',
+                   row_us=h['QHY_LP']/1000 if isinstance(h.get('QHY_LP'), (int, float)) else '',
                    image=str(path.resolve()), ephem_sha256=ephem.digest, gaia=str(catalog),
                    bad_regions=str(mask_path))
-        sky = ephem.sky(times)
-        if not np.all(np.isfinite(sky)):
-            row['status'] = 'no_ephemeris'
-            return row
         w = WCS(h).celestial
         if w.pixel_n_dim != 2:
             raise ValueError('no celestial WCS')
-        ra, dec = sky[1]
-        row.update(pred_ra_deg=round(ra, 8), pred_dec_deg=round(dec, 8))
-        # The linear projection may be safely tested before inverting SIP.
         size = np.array(hdu.shape[::-1])
-        approx = w.wcs_world2pix(sky[1:2], 0)[0]
-        if not np.all(np.isfinite(approx)) or np.any((approx < -500) | (approx > size+500)):
-            row['status'] = 'outside'
+
+        def predict(offset):
+            # Always start from the nominal exposure, even on the final pass.
+            mid = nominal + timedelta(seconds=offset)
+            row.update(mid_utc=mid.isoformat(timespec='microseconds'), timing_offset_s=offset)
+            sky = ephem.sky(times + offset)
+            if not np.all(np.isfinite(sky)):
+                row['status'] = 'no_ephemeris'
+                return None
+            ra, dec = sky[1]
+            row.update(pred_ra_deg=round(ra, 8), pred_dec_deg=round(dec, 8))
+            # Test the linear projection before inverting SIP.
+            approx = w.wcs_world2pix(sky[1:2], 0)[0]
+            if not np.all(np.isfinite(approx)) or np.any((approx < -500) | (approx > size+500)):
+                row['status'] = 'outside'
+                return None
+            pixels = w.all_world2pix(sky, 0)
+            dra = ((sky[2, 0]-sky[0, 0]+180) % 360-180)*np.cos(np.radians(dec))
+            rate = np.hypot(dra, sky[2, 1]-sky[0, 1])*3600*60/exp
+            row.update(trail_px=round(np.linalg.norm(pixels[2]-pixels[0]), 3),
+                       rate_as_min=round(rate, 3))
+            return pixels
+
+        pixels = predict(correction_seconds((size[1]+1)/2) if correct else 0.)
+        if pixels is not None and correct and 1 <= pixels[1, 1]+1 <= size[1]:
+            pixels = predict(correction_seconds(pixels[1, 1]+1))
+        if pixels is None:
             return row
-        pixels = w.all_world2pix(sky, 0)
         center = pixels[1]
         trail = pixels[2]-pixels[0]
-        dra = ((sky[2, 0]-sky[0, 0]+180) % 360-180)*np.cos(np.radians(dec))
-        rate = np.hypot(dra, sky[2, 1]-sky[0, 1])*3600*60/exp
-        row.update(pred_x=round(center[0]+1, 3), pred_y=round(center[1]+1, 3),
-                   trail_px=round(np.linalg.norm(trail), 3), rate_as_min=round(rate, 3))
+        row.update(pred_x=round(center[0]+1, 3), pred_y=round(center[1]+1, 3))
         if np.any((center < 0) | (center >= size)):
             row['status'] = 'outside'
             return row
@@ -329,13 +375,29 @@ def inspect(path, ephem, catalog, calibration):
             return row
         data = hdu.section[lo[1]:hi[1], lo[0]:hi[0]].astype(float)
         data = data*h.get('BSCALE', 1) + h.get('BZERO', 0)
-        stars = gaia_stars(catalog, ra, dec)
+        stars = gaia_stars(catalog, row['pred_ra_deg'], row['pred_dec_deg'])
         xy = w.all_world2pix(stars[:, :2], 0) - lo if len(stars) else np.empty((0, 2))
         row['status'] = measure(row, data, center-lo, trail, stars, xy,
                                 lambda p: w.all_pix2world([p+lo], 0)[0], bad)
         if 'snr' in row:
             row['snr'] = round(row['snr'], 2)
-        row.pop('detector_xy', None)  # cutout coordinates are internal
+        detector = row.pop('detector_xy', None)  # zero-based, local to the cutout
+        if row['status'] == 'candidate' and 'endpoints_xy' in row:
+            # The offline survey replay has no independent reference pair.
+            # Keep diagnostic coordinates in the original one-based frame.
+            ends = np.array(row.pop('endpoints_xy')) + lo + 1
+            row['detector_endpoints'] = ends.tolist()
+            row['status'] = 'trail_review'
+        if detector is not None and correct and 'ra_deg' in row:
+            row['detector_y'] = float(detector[1]+lo[1]+1)
+            final = predict(correction_seconds(row['detector_y']))
+            if final is not None:
+                # Preserve the registration fitted from stars in the two pixel predictions.
+                dx, dy = final[1]-center
+                row.update(pred_x=round(row['pred_x']+dx, 3), pred_y=round(row['pred_y']+dy, 3))
+                residuals(row, row['ra_deg'], row['dec_deg'])
+                if np.linalg.norm(final[2]-final[0]) > 3:
+                    row['status'] = 'trail_review'
         return row
 
 
@@ -399,6 +461,10 @@ def save(output, rows):
             if row['status'] != 'no_ephemeris' or key(row) not in history:
                 history[key(row)] = row
         ordered = sorted(history.values(), key=lambda r: (r['mid_utc'], r['camera']))
+        old = sum(r['status'] == 'candidate' and 'timing' not in r for r in ordered)
+        if old:
+            print(f'Warning: keeping {old} older MPC observations at their original times. '
+                  'Remeasure the corresponding images to apply the TTU clock correction.', file=sys.stderr)
         observations = ''.join(mpc_pair(r) for r in ordered if r['status'] == 'candidate')
         write_atomic(log, ''.join(json.dumps(r)+'\n' for r in ordered))
         write_atomic(output, observations)

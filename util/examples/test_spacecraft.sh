@@ -70,13 +70,19 @@ EPHEMERIS
 # directory. The production wrapper discards both stdout and stderr.
 mkdir "$WORK/util"
 ln -s "$PWD"/util/{transients,spacecraft.sh,spacecraft_service.py} "$WORK/util/"
+ln -s "$PWD/util/correct_qhy600_timestamps.py" "$WORK/util/clock_model.py"
 ln -s "$PWD/lib" "$WORK/lib"
 cd "$WORK"
 # The names of the test images contain their Julian dates
 cat > util/get_image_date <<'MOCK'
 #!/usr/bin/env bash
 JD=${1##*_}
-echo "        JD ${JD%.fits}"
+JD=${JD%.fits}
+echo "        JD $JD"
+awk -v jd="$JD" 'BEGIN {
+ day = 28 + jd - 2461402.5
+ printf "Dayfraction 2026 12 %.8f\n MPC format 2026 12 %08.5f\n", day, day
+}'
 MOCK
 chmod +x util/get_image_date
 cat > horizons.expected <<'POSITIONS'
@@ -97,15 +103,19 @@ POSITIONS
  echo 'touch planets.txt ; fi ; wait'
 } > lookup.sh
 test "$(grep -c 'util/spacecraft[.]sh .* > spacecraft[.]txt' lookup.sh)" -eq 2
+awk '/^  record_timing "    MAGCAL_SANITY_CHECK"/ {copy=1; next}
+     /Quality cuts applied to calibrated magnitudes/ {exit}
+     copy {print}' util/transients/transient_factory_test31.sh > correct.sh
 awk '/^SPACECRAFT_PROVIDERS=/ {copy=1}
      copy {print}
      copy && /^cat spacecraft[.]txt/ {exit}' util/transients/transient_factory_test31.sh > summary.sh
-awk '/^# Keep the two actual positions/ {copy=1}
-     copy {print}
-     copy && /^fi$/ {exit}' util/transients/report_transient.sh > match.sh
+awk '/^REFERENCE_IMAGE=\$\(grep/ {copy=1}
+     /^# We need to reformat util\/colstat/ {exit}
+     copy {print}' util/transients/report_transient.sh > table.sh
+grep "grep 'Discovery image'.*TAU0008" util/transients/make_report_in_HTML.sh > individual_mpc.sh
 awk '/^# Check if the transient is a spacecraft$/ {copy=1}
      copy {print}
-     copy && /^fi$/ {exit}' util/transients/report_transient.sh >> match.sh
+     copy && /^fi$/ {exit}' util/transients/report_transient.sh > match.sh
 run_lookup() {
  rm -f planets.txt spacecraft.txt
  echo 'Existing processing log' > transient_factory.log
@@ -125,6 +135,12 @@ check_candidate() {
  local SPACECRAFT_DETECTIONS='' VAST_SPACECRAFT_URL=https://spacecraft.invalid
  local REPORT_TRANSIENT_TMPFILE_JD=detections.jd
  local REPORT_TRANSIENT_TMPFILE_RA=detections.ra REPORT_TRANSIENT_TMPFILE_DEC=detections.dec
+ local REPORT_TRANSIENT_TMPFILE_MAG=detections.mag REPORT_TRANSIENT_TMPFILE_X=detections.x REPORT_TRANSIENT_TMPFILE_Y=detections.y
+ local LIGHTCURVEFILE=out00001.dat
+ if [ -s "$LIGHTCURVEFILE" ];then
+  # shellcheck source=/dev/null
+  source ./table.sh > table.html
+ fi
  # The production block checks grep's exit code explicitly on a miss.
  # shellcheck source=/dev/null
  source ./match.sh || return 1
@@ -216,10 +232,29 @@ positions_are() { # expected in spacecraft.txt in addition to HORIZONS, in any o
  { cat horizons.expected ; for POSITION in "$@" ;do echo "$POSITION" ;done ; } | sort > positions.expected
  sort spacecraft.txt | diff -u positions.expected -
 }
-detections() { # RA and Dec in degrees on the first and second image
- printf '%s\n' 2461402.57656 2461402.57716 > detections.jd
- printf '%s\n' "$1" "$3" > detections.ra
- printf '%s\n' "$2" "$4" > detections.dec
+clean_tmp_files() { rm -f detections.{jd,mag,ra,dec,x,y}; }
+check_mpc_days() {
+ mkdir -p transient_report
+ cp table.html transient_report/index.tmp
+ MPC_CODE=V36 bash individual_mpc.sh
+ # The date occupies nine columns regardless of precision, RA begins at 33.
+ tail -n2 transient_report/index.tmp | awk 'length != 80 || substr($0,33,2)!="08" {exit 1}'
+ printf '%s\n' "$1" "$2" | diff -u - <(tail -n2 transient_report/index.tmp | cut -c24-32)
+}
+detections() { # RA and Dec in degrees on the first and second discovery image
+ echo 'Ref.  image: 2461402.51000 28.12.2026 00:14:24 ref_2461402.51000.fits' > vast_summary.log
+ printf '1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 %s\n' ref_2461402.51000.fits ref_2461402.52000.fits > vast_image_details.log
+ for stamp in 51000 52000 57656 57716 ;do
+  touch "wcs_ref_2461402.$stamp.fits"
+  echo "1 $1 $2 100 3194.5" > "wcs_ref_2461402.$stamp.fits.wcscat.ucac5"
+ done
+ echo "1 $3 $4 102 3194.5" > wcs_ref_2461402.57716.fits.wcscat.ucac5
+ cat > out00001.dat <<'ROWS'
+2461402.51000 13 .02 100 3194.5 6 ref_2461402.51000.fits
+2461402.52000 13 .02 100 3194.5 6 ref_2461402.52000.fits
+2461402.57656 11 .02 100 3194.5 6 ref_2461402.57656.fits
+2461402.57716 11 .02 102 3194.5 6 ref_2461402.57716.fits
+ROWS
 }
 # Prepare a reply in the format of spacecraft.py from UNMW. The arguments are the release,
 # the times of two images and the status of Spektr-RG at these times.
@@ -271,6 +306,43 @@ PROJECT_PLUTO_RG='05:50:20.40 +30:45:51.0 Spektr-RG'
  detections 123.241667 10.0 123.243333 10.001111
  check_candidate 08:12:58.20 +10:00:02.0 match 'Spektr-R[^G]'
  grep -Fq 'coincidence with Spektr-R (2011-037A)' message.html
+ # A TTU row at Y=3194.5 is 0.98 s later. Keep the exact frame key,
+ # advance the cached prediction and exclude both references from the mean.
+ # Exercise the factory hook with the real row law, without requiring Astropy.
+ cat > util/correct_qhy600_timestamps.py <<'PY'
+from pathlib import Path
+import sys
+from clock_model import correction_seconds
+curve = Path('out00001.dat')
+rows = curve.read_text().splitlines(True)
+for n in (2, 3):
+    fields = rows[n].split()
+    jd = float(fields[0]) + correction_seconds(fields[4])/86400
+    rows[n] = rows[n].replace(fields[0], f'{jd:.8f}', 1)
+curve.write_text(''.join(rows))
+print('QHY600 clock correction: test', file=sys.stderr)
+PY
+ CAMERA_SETTINGS=Stas bash correct.sh > status.txt
+ test ! -s status.txt
+ CAMERA_SETTINGS=TTUQ1b1x1 bash correct.sh > status.txt
+ for log in status.txt transient_factory_test31.txt transient_factory.log ;do
+  grep -Fxq 'QHY600 clock correction: test' "$log"
+ done
+ CAMERA_SETTINGS=TTUQ1b1x1 check_candidate 08:12:58.20 +10:00:02.0 match 'Spektr-R[^G]'
+ printf '%s\n' 2461402.57657134 2461402.57717134 | diff -u - detections.jd
+ grep -q '2026 12 28.076571 .*2461402.576571 ' table.html
+ check_mpc_days '28.076571' '28.077171'
+ grep -Fq 'E -0.1, N -0.1) at JD 2461402.576571' message.html
+ grep -Fq 'at JD 2461402.577171' message.html
+ CAMERA_SETTINGS=Stas check_candidate 08:12:58.20 +10:00:02.0 match 'Spektr-R[^G]'
+ printf '%s\n' 2461402.57656 2461402.57716 | diff -u - detections.jd
+ check_mpc_days '28.07656 ' '28.07716 '
+ # A different offset on the first image must not masquerade as a row correction.
+ sed 's/^2461402[.]57657134 /2461402.57657300 /' out00001.dat > changed.dat
+ mv changed.dat out00001.dat
+ CAMERA_SETTINGS=TTUQ2b1x1 check_candidate 08:12:58.20 +10:00:02.0 match 'Spektr-R[^G]'
+ printf '%s\n' 2461402.57656 2461402.57717134 | diff -u - detections.jd
+ requests_are 1 3 0
  detections 102.944667 36.941361 102.944667 36.941361
  check_candidate 06:51:46.72 +36:56:28.9 match Euclid
  if grep -q 'coincidence' message.html ;then

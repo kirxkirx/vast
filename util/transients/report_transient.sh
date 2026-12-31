@@ -313,6 +313,7 @@ echo "<table style='font-family:monospace;font-size:12px;'>
 
 N=0
 SEXTRACTOR_FLAGS_COMMENTS=""
+SPACECRAFT_DETECTIONS=""
 
 # Make sure there are no files with names we want to use
 clean_tmp_files
@@ -332,10 +333,26 @@ while read JD MAG MERR X Y APP FITSFILE REST ;do
  # util/solve_plate_with_UCAC5 is supposed to be called before running this script
  DATE_INFO=$(util/get_image_date "$FITSFILE" 2>&1)
  JD_FROM_IMAGE_HEADER=$(echo "$DATE_INFO" | grep -v '= JD' | grep '        JD ' | awk '{print $2}')
- YEAR=$(echo "$DATE_INFO" | grep 'MPC format' | awk '{print $3}')
- MONTH=$(echo "$DATE_INFO" | grep 'MPC format' | awk '{print $4}')
- # Currently util/get_image_date prints 'MPC format' with five decimal places
- DAYFRAC=$(echo "$DATE_INFO" | grep 'MPC format' | awk '{printf "%.6f", $5}')
+ # The TTU factory runs VaST with --UTC and corrects each lightcurve row
+ # after calibration. Verify the offset from correct_qhy600_timestamps.py
+ # against this image and measured Y (3 ms tolerance), even on partial runs.
+ # The unmodified frame time remains the spacecraft lookup key.
+ JD_UTC="$JD_FROM_IMAGE_HEADER"
+ if [[ ${CAMERA_SETTINGS:-} == TTUQ[12]b1x1 && "$JD" != "$JD_FROM_IMAGE_HEADER" ]] &&
+    awk -v y="$Y" -v jd="$JD" -v image="$JD_FROM_IMAGE_HEADER" 'BEGIN {
+      residual=(jd-image)*86400 - (0.98 + 0.000085*(y-3194.5))
+      exit !(jd == jd+0 && y == y+0 && y >= 1 && y <= 6388 && residual >= -0.003 && residual <= 0.003)
+    }' ;then
+  JD_UTC="$JD"
+  # Round before converting to a calendar date so the MPC day can roll
+  # over at midnight. Dayfraction retains more digits than "MPC format".
+  JD_SHORT=$(printf "%.6f" "$JD_UTC")
+  DATE_INFO=$(util/get_image_date "$JD_SHORT" 2>&1)
+  read -r YEAR MONTH DAYFRAC_SHORT < <(awk '$1=="Dayfraction" {printf "%s %s %09.6f\n",$2,$3,$4}' <<< "$DATE_INFO")
+ else
+  JD_SHORT=$(printf "%.5f" "$JD_UTC")
+  read -r YEAR MONTH DAYFRAC_SHORT < <(awk '/MPC format/ {printf "%s %s %08.5f\n",$3,$4,$5}' <<< "$DATE_INFO")
+ fi
  # If there is a UCAC5 plate solution with local corrections - use it,
  # otherwise rely on the positions computed using only the WCS header
  if [ -f "$UCAC5_SOLUTION_NAME" ];then
@@ -367,7 +384,10 @@ while read JD MAG MERR X Y APP FITSFILE REST ;do
 
  # Do not use the first-epoch images for computing average values (positions, dates, magnitdes)
  if [ "$FITSFILE" != "$REFERENCE_IMAGE" ] && [ "$FITSFILE" != "$SECOND_REFERENCE_IMAGE" ] ;then
-  echo "$JD_FROM_IMAGE_HEADER" >> "$REPORT_TRANSIENT_TMPFILE_JD"
+  echo "$JD_UTC" >> "$REPORT_TRANSIENT_TMPFILE_JD"
+  if [ -n "$VAST_SPACECRAFT_URL" ] && [ -s spacecraft_service.json ];then
+   SPACECRAFT_DETECTIONS+="$JD_UTC $RA $DEC $JD_FROM_IMAGE_HEADER"$'\n'
+  fi
   echo "$RA" >> "$REPORT_TRANSIENT_TMPFILE_RA"
   echo "$DEC" >> "$REPORT_TRANSIENT_TMPFILE_DEC"
   echo "$MAG" >> "$REPORT_TRANSIENT_TMPFILE_MAG"
@@ -381,12 +401,6 @@ while read JD MAG MERR X Y APP FITSFILE REST ;do
  else
   echo -n "<tr><td>Reference image     &nbsp;&nbsp;</td>"
  fi # if [ "$FITSFILE" != "$REFERENCE_IMAGE" ] ;then
- #DAYFRAC_SHORT=$(echo "$DAYFRAC" | awk '{printf "%08.5f\n",$1}') # for visualisation purposes and will be used for MPC stub by make_report_in_HTML.sh
- #JD_SHORT=$(echo "$JD_FROM_IMAGE_HEADER" | awk '{printf "%.5f",$1}') # purely for visualisation purposes
- #X=$(echo "$X" | awk '{printf "%04.0f",$1}') # purely for visualisation purposes
- #Y=$(echo "$Y" | awk '{printf "%04.0f",$1}') # purely for visualisation purposes
- DAYFRAC_SHORT=$(printf "%08.5f" "$DAYFRAC") # for visualisation purposes and will be used for MPC stub by make_report_in_HTML.sh
- JD_SHORT=$(printf "%.5f" "$JD_FROM_IMAGE_HEADER") # purely for visualisation purposes
  X=$(printf "%04.0f" "$X") # purely for visualisation purposes
  Y=$(printf "%04.0f" "$Y") # purely for visualisation purposes
  echo "<td>$YEAR $MONTH $DAYFRAC_SHORT &nbsp;&nbsp;</td><td> $JD_SHORT &nbsp;&nbsp;</td><td> $MAG &nbsp;&nbsp;</td><td>" "$(lib/deg2hms $RADEC)" "&nbsp;&nbsp;</td><td>$X $Y &nbsp;&nbsp;</td><td>$FITSFILE</td></tr>"
@@ -600,11 +614,6 @@ if [ "$PIX_DISTANCE_BETWEEN_SECOND_EPOCH_DETECTIONS" = "0.0" ] || [ "$PIX_DISTAN
  fi
 else
  PIX_DISTANCE_BETWEEN_SECOND_EPOCH_DETECTIONS_STRING="<font color=\"green\">$PIX_DISTANCE_BETWEEN_SECOND_EPOCH_DETECTIONS</font>"
-fi
-
-# Keep the two actual positions and times before clean_tmp_files removes them.
-if [ -n "$VAST_SPACECRAFT_URL" ] && [ -s spacecraft_service.json ];then
- SPACECRAFT_DETECTIONS=$(paste -d ' ' "$REPORT_TRANSIENT_TMPFILE_JD" "$REPORT_TRANSIENT_TMPFILE_RA" "$REPORT_TRANSIENT_TMPFILE_DEC")
 fi
 
 # Remove temporary files in case the script will exit after the final check

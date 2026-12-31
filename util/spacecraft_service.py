@@ -2,7 +2,7 @@
 """Optional client of the UNMW service for selected distant spacecraft.
 
  spacecraft_service.py query SITE JD [JD...]    print RA, Dec and name for spacecraft.txt
- spacecraft_service.py match SIDECAR            compare "JD RA Dec" lines (degrees) from stdin
+ spacecraft_service.py match SIDECAR            compare "JD RA Dec [image_JD]" lines (degrees)
                                                 to the predictions for the same images
  spacecraft_service.py providers SIDECAR LIST   name the providers of the positions in LIST
 
@@ -134,7 +134,7 @@ def prediction(row, jd):
         raise ValueError('inconsistent coordinates')
     if row.get('uncertainty_arcsec') is not None:
         number(row['uncertainty_arcsec'], 0, MATCH_RADIUS_ARCSEC)
-    return {**kept, 'ra_deg': ra, 'dec_deg': dec,
+    return {**kept, 'ra_deg': ra, 'dec_deg': dec, 'end': row['end'],
             'east_as_min': number(row['east_as_min'], -1e6, 1e6),
             'north_as_min': number(row['north_as_min'], -1e6, 1e6),
             'distance_km': number(row['distance_km'], 1, 1e9)}
@@ -397,6 +397,21 @@ def query(site, stamps):
     return 0
 
 
+def position_at(epoch, jd):
+    """Advance the cached direction by the small TTU clock correction using the sky rates."""
+    if abs(jd - epoch['jd']) < SAME_IMAGE_DAYS:
+        return epoch['ra_deg'], epoch['dec_deg']
+    # Tangent-plane displacement in radians, including the cos(dec) factor in east.
+    minutes = (jd - epoch['jd'])*1440
+    east = epoch['east_as_min']*minutes/ARCSEC
+    north = epoch['north_as_min']*minutes/ARCSEC
+    dec = math.radians(epoch['dec_deg'])
+    x = math.cos(dec) - north*math.sin(dec)
+    z = math.sin(dec) + north*math.cos(dec)
+    ra = (epoch['ra_deg'] + math.degrees(math.atan2(east, x))) % 360
+    return ra, math.degrees(math.atan2(z, math.hypot(x, east)))
+
+
 def match(path):
     """Print a note for the HTML report about the spacecraft predicted near the detections."""
     with open(path, encoding='ascii') as stream:
@@ -405,12 +420,16 @@ def match(path):
     notes = []
     for name, target in saved['targets'].items():
         offsets, nearest, orbit = [], math.inf, {}
-        for jd, ra, dec in detections:
-            text = f'no prediction at JD {jd:.5f}'
+        for jd, ra, dec, *image_time in detections:
+            # Match on the nominal image JD, even for a row-corrected observation.
+            image_jd, = image_time or [jd]
+            stamp = f'{jd:.6f}' if image_jd != jd else f'{jd:.5f}'
+            text = f'no prediction at JD {stamp}'
             for epoch in target['epochs']:
-                if epoch['status'] == VALID and abs(epoch['jd'] - jd) < SAME_IMAGE_DAYS:
-                    east, north, distance = offset((ra, dec), (epoch['ra_deg'], epoch['dec_deg']))
-                    text = f'{distance:.1f} arcsec (E {east:+.1f}, N {north:+.1f}) at JD {jd:.5f}'
+                if (epoch['status'] == VALID and abs(epoch['jd'] - image_jd) < SAME_IMAGE_DAYS
+                        and 0 <= (jd - image_jd)*86400 < 1.5 and jd < epoch.get('end', math.inf)):
+                    east, north, distance = offset((ra, dec), position_at(epoch, jd))
+                    text = f'{distance:.1f} arcsec (E {east:+.1f}, N {north:+.1f}) at JD {stamp}'
                     nearest, orbit = min(nearest, distance), epoch
             offsets.append(text)
         if nearest <= MATCH_RADIUS_ARCSEC:

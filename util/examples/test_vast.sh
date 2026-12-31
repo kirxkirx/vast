@@ -2295,13 +2295,22 @@ for SEARCH_TEST in util/examples/test_catalog_index.sh \
                    util/examples/test_sextractor_catalog_tail.sh \
                    util/examples/test_photocurve_few_stars.sh \
                    util/examples/test_spacecraft.sh \
+                   util/examples/test_correct_qhy600_timestamps.py \
+                   util/experimental/test_spacecraft_trails.py \
+                   util/experimental/test_ttu_measurements.py \
                    util/examples/test_transient_prefilter.sh \
                    util/artificial_star_test_for_transient_search/test_reference_cache.sh \
                    util/examples/test_artificial_star_injection.py \
                    util/examples/test_sip_header_only.py \
                    util/examples/test_forced_photometry_window.py ;do
  case "$SEARCH_TEST" in
-  *test_artificial_star_injection.py)
+  *test_ttu_measurements.py|*test_spacecraft_trails.py)
+   if ! python3 -c 'import sys, numpy, scipy, astropy; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1 ;then
+    echo "$SEARCH_TEST: SKIPPED (requires Python 3.10+, NumPy, SciPy and Astropy)" >> vast_test_report.txt
+    continue
+   fi
+   ;;
+  *test_correct_qhy600_timestamps.py|*test_artificial_star_injection.py)
    if ! python3 -c 'import sys, numpy, astropy.io.fits; sys.exit(sys.version_info < (3, 6))' >/dev/null 2>&1 ;then
     echo "$SEARCH_TEST: SKIPPED (requires Python 3.6+, NumPy and Astropy)" >> vast_test_report.txt
     continue
