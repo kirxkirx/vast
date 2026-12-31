@@ -3,8 +3,8 @@
 # Print J2000 RA, Dec and name for selected spacecraft at JD(UT).
 # By default use Project Pluto for Spektr-RG and JPL HORIZONS for the other spacecraft.
 #
-# If VAST_SPACECRAFT_URL is set, take Spektr-R and Spektr-RG from the service at that
-# address only (see util/spacecraft_service.py). Leave gaps in its predictions unfilled.
+# If VAST_SPACECRAFT_URL is set, check all spacecraft supplied by the service
+# (see util/spacecraft_service.py). Leave gaps in its predictions unfilled.
 # Only the service uses the optional JD(UT) of the second image: it prints the mean position.
 
 #################################
@@ -77,8 +77,8 @@ HORIZONS_TIME_PARAMETERS="START_TIME='JD${JD}'&STOP_TIME='JD${JD_STOP}'&STEP_SIZ
 # The transient search asks HORIZONS once per job and keeps the positions for the next fields.
 SPACECRAFT_FROM_HORIZONS="JWST Euclid Roman"
 if [ -n "$VAST_SPACECRAFT_URL" ] && [ -n "$VAST_SPACECRAFT_HORIZONS_LIST" ] && [ -f "$VAST_SPACECRAFT_HORIZONS_LIST" ];then
- # A reused list must never supply either Spektr position.
- awk '$3!="Spektr-R" && $3!="Spektr-RG"' "$VAST_SPACECRAFT_HORIZONS_LIST"
+ # Reuse only the requested Horizons targets, never a cached service prediction.
+ awk '$3=="JWST" || $3=="Euclid" || $3=="Roman"' "$VAST_SPACECRAFT_HORIZONS_LIST"
  SPACECRAFT_FROM_HORIZONS=""
 fi
 

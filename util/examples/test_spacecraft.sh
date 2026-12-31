@@ -350,6 +350,15 @@ PY
  fi
  check_candidate 05:53:56.54 +26:06:02.0 miss
 
+ # A different target can replace Spektr-RG in a release without a client update.
+ service_reply r1 $PAIR warning_only warning_only 's/Spektr-RG/Other-1/g; s/2019-040A/2026-999A/g; s/44432/90001/g'
+ run_job "$PAIR"
+ positions_are "$SPEKTR_R" '05:50:20.376 +30:45:51.70 Other-1'
+ requests_are 1 3 0
+ detections 87.588233 30.765000 87.588033 30.763444
+ check_candidate 05:50:21.15 +30:45:51.2 match 'Other-1'
+ grep -Fq 'coincidence with Other-1 (2026-999A)' message.html
+
  # Recovery predictions are still informational and marked as uncertain.
  service_reply r1 $PAIR warning_only warning_only 's/"end": 2461410.5/"end": 2461410.5, "nominal_end": 2461402.5, "recovery": true/g'
  run_job "$PAIR"
@@ -443,9 +452,9 @@ PY
  grep -q 'site=C32&jd=2461402.57656$' service.requests
  requests_are 1 6 0
 
- # A reused list containing old Spektr positions cannot fill a gap, even if the client fails.
+ # A reused list cannot fill a service gap, even if the client fails.
  cp horizons.expected cached.txt
- printf '%s\n' "$SPEKTR_R" "$SPEKTR_RG" >> cached.txt
+ printf '%s\n' "$SPEKTR_R" "$SPEKTR_RG" '05:31:28.54 +12:10:23.1 New-Object' >> cached.txt
  MPC_CODE=V36 VAST_SPACECRAFT_HORIZONS_LIST=cached.txt util/spacecraft.sh 2461402.57656 bad-jd > list 2>/dev/null
  diff -u horizons.expected list
  requests_are 1 6 0

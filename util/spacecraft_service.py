@@ -30,8 +30,10 @@ import sys
 import time
 from urllib.parse import urlencode, urlsplit
 
-# COSPAR IDs identify the targets. The catalog numbers are labels to cross-check the reply.
-TARGETS = {'2011-037A': (37755, 'Spektr-R'), '2019-040A': (44432, 'Spektr-RG')}
+# Cross-check these familiar identities and report outages even without a reply.
+# The service supplies the actual target list in each release.
+KNOWN_IDS = {'2011-037A': (37755, 'Spektr-R'), '2019-040A': (44432, 'Spektr-RG')}
+COSPAR = re.compile(r'[0-9]{4}-[0-9]{3}[A-Z]{1,3}')
 VALID = 'warning_only'  # the only status with a usable position
 MAX_REPLY_BYTES = 1024*1024
 MATCH_RADIUS_ARCSEC = 1800  # the same as in util/transients/report_transient.sh
@@ -141,8 +143,36 @@ def prediction(row, jd):
             'distance_km': number(row['distance_km'], 1, 1e9)}
 
 
+def catalog(epochs):
+    """Take the union across epochs. Never use a name as a second object's alias."""
+    targets = {}
+    names = {name for _, name in KNOWN_IDS.values()}
+    numbers = {n for n, _ in KNOWN_IDS.values()}
+    for epoch in epochs:
+        for row in epoch['targets']:
+            if not isinstance(row, dict):
+                continue
+            code, name, n = row.get('cospar'), row.get('name'), row.get('norad')
+            if not isinstance(code, str) or not COSPAR.fullmatch(code) or code in targets:
+                continue
+            if code in KNOWN_IDS:
+                targets[code] = KNOWN_IDS[code]
+                continue
+            # UNMW uses the same single-token names for MPC filenames.
+            # These appear verbatim in spacecraft.txt and the HTML report.
+            if (not isinstance(name, str) or not re.fullmatch('[A-Za-z0-9_-]{1,60}', name)
+                    or name in names or (n is not None and (type(n) is not int or n <= 0 or n in numbers))):
+                continue
+            targets[code] = (n, name)
+            names.add(name)
+            numbers.add(n)
+    if not targets:
+        raise ValueError('no spacecraft identities')
+    return targets
+
+
 def parse(reply, site, stamps):
-    """Return the release ID and the checked predictions {COSPAR ID: [one for each epoch]}."""
+    """Return the release, checked predictions by COSPAR ID and spacecraft identities."""
     data = json.loads(reply)
     release = data['release']
     if (type(data['version']) is not int or data['version'] != 1 or data['site'] != site or data['timescale'] != 'UTC'
@@ -151,14 +181,15 @@ def parse(reply, site, stamps):
         raise ValueError('unexpected header')
     if len(data['epochs']) != len(stamps):
         raise ValueError('wrong number of epochs')
-    result = {cospar: [] for cospar in TARGETS}
+    identities = catalog(data['epochs'])
+    result = {cospar: [] for cospar in identities}
     for epoch, stamp in zip(data['epochs'], stamps):
         jd = float(stamp)
         if abs(number(epoch['jd'], 0, 1e7) - jd) > 1e-8:
             raise ValueError('wrong epoch')
         # Isolate a damaged row to its object and epoch. Match either ID
         # or alias here so a second, conflicting identification is caught.
-        for cospar, (number_id, name) in TARGETS.items():
+        for cospar, (number_id, name) in identities.items():
             rows = [r for r in epoch['targets'] if isinstance(r, dict)
                     and (r.get('cospar') == cospar or r.get('name') == name)]
             try:
@@ -172,7 +203,7 @@ def parse(reply, site, stamps):
             except (ArithmeticError, KeyError, TypeError, ValueError):
                 checked = {'jd': jd, 'status': 'invalid'}
             result[cospar].append(checked)
-    return release, result
+    return release, result, identities
 
 
 def split_address(endpoint):
@@ -246,7 +277,7 @@ def download(command, seconds):
 
 
 def ask_service(endpoint, site, stamps):
-    """Request all epochs at once. Return the release ID and the checked predictions."""
+    """Request all targets and epochs at once."""
     scheme, host = split_address(endpoint)
     local = host in ('127.0.0.1', '::1', 'localhost')
     if scheme != 'https' and not (scheme == 'http' and local):
@@ -286,7 +317,7 @@ def read_state(path):
             saved = json.load(stream)
         return {cospar: {'release': clean(saved[cospar]['release']),
                          'latest': clean(saved[cospar]['latest'])}
-                for cospar in TARGETS if cospar in saved}
+                for cospar in saved if COSPAR.fullmatch(cospar)}
     except FileNotFoundError:
         return {}
     except (OSError, KeyError, TypeError, ValueError) as error:
@@ -346,11 +377,12 @@ def query(site, stamps):
     stamps = list(dict.fromkeys(stamps))  # the two images may have the same time
     release, problem = None, ''
     try:
-        release, result = ask_service(endpoint, site, stamps)
+        release, result, identities = ask_service(endpoint, site, stamps)
     except Gap as gap:
         problem = str(gap)
+        identities = KNOWN_IDS
         result = {cospar: [{'jd': float(stamp), 'status': 'no_reply'} for stamp in stamps]
-                  for cospar in TARGETS}
+                  for cospar in identities}
 
     state = os.environ.get('VAST_SPACECRAFT_STATE') or '../spacecraft_service_state.json'
     # Multiple fields may finish concurrently. Serialise updates only, never
@@ -370,7 +402,11 @@ def query(site, stamps):
     targets = {}
     for cospar, epochs in result.items():
         points = [(epoch['ra_deg'], epoch['dec_deg']) for epoch in epochs if epoch['status'] == VALID]
-        targets[TARGETS[cospar][1]] = {
+        name = identities[cospar][1]
+        # Keep a service prediction distinct from the separately cached Horizons list.
+        if name in ('JWST', 'Euclid', 'Roman'):
+            name += ':' + cospar
+        targets[name] = {
             'cospar': cospar, 'epochs': epochs,
             'position': radec_text(*mean_position(points)) if points else None}
     sidecar = os.environ.get('VAST_SPACECRAFT_SIDECAR')

@@ -31,7 +31,7 @@ def reply(spektr_rg=(VALID, VALID), stamps=JD, release='r1', latest='2026-12-27'
         targets = []
         for cospar, ra, dec, status in (('2011-037A', 123.25 + 0.001*i, 10 + 0.002*i, VALID),
                                         ('2019-040A', 87.585 - 0.0002*i, 30.764166667 + 0.0004*i, status)):
-            catalog_number, name = client.TARGETS[cospar]
+            catalog_number, name = client.KNOWN_IDS[cospar]
             row = dict(name=name, cospar=cospar, norad=catalog_number, latest=latest, mode='forecast',
                        start=2461380.5, end=2461410.5, status=status)
             if status == VALID:
@@ -186,6 +186,53 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.log(), '')
         self.assertEqual([self.saved()[key] for key in ('site', 'release', 'jd')], ['TTU', 'r1', JD])
         self.assertFalse((self.work/'state.json').exists())
+
+    def test_new_service_target(self):
+        data = reply()
+        for i, epoch in enumerate(data['epochs']):
+            row = dict(epoch['targets'][1], name='New-Object', cospar='2026-999A', norad=90001)
+            # Reorder the rows. COSPAR IDs link the two epochs.
+            epoch['targets'].insert(2-i, row)
+        self.answer(data)
+        expected = SPEKTR_RG.replace('Spektr-RG', 'New-Object')
+        self.assertEqual(self.query(), (0, SPEKTR_R + SPEKTR_RG + expected))
+        self.assertIn('New-Object (2026-999A)', self.match(self.near(0, 0, 0), self.near(1, 0, 0)))
+        self.assertEqual(self.log(), '')
+        data['epochs'][0]['targets'].pop(2)
+        self.answer(data)
+        self.assertIn('New-Object', self.query()[1])
+        self.assertIn('no position of New-Object', self.log())
+        # A suspension survives a different request and an older release.
+        data['epochs'][1]['targets'][1]['status'] = 'suspended'
+        self.answer(dict(data, release='r2'))
+        self.assertEqual(self.query()[1], SPEKTR_R + SPEKTR_RG)
+        self.answer(reply())
+        self.query()
+        data['epochs'][1]['targets'][1]['status'] = VALID
+        self.answer(data)
+        self.assertEqual(self.query()[1], SPEKTR_R + SPEKTR_RG)
+        self.answer(dict(data, release='r3'))
+        self.assertIn('New-Object', self.query()[1])
+        # A service may have a completely different catalog.
+        self.log()
+        for epoch in data['epochs']:
+            epoch['targets'] = [dict(epoch['targets'][0], name='Other', cospar='2026-999B', norad=None)]
+        self.answer(data)
+        self.assertEqual(self.query()[1], SPEKTR_R.replace('Spektr-R', 'Other'))
+        self.assertEqual(self.log(), '')
+
+    def test_service_labels_and_horizons_cache(self):
+        data = reply()
+        for epoch in data['epochs']:
+            row = epoch['targets'][1]
+            epoch['targets'].extend([dict(row, name='JWST', cospar='2021-130A', norad=50463),
+                                     dict(row, name='<bad>', cospar='2026-999A', norad=90001)])
+        self.answer(data)
+        positions = self.query()[1]
+        self.assertEqual(positions, SPEKTR_R + SPEKTR_RG + SPEKTR_RG.replace('Spektr-RG', 'JWST:2021-130A'))
+        (self.work/'list').write_text('05:31:28.54 +12:10:23.1 JWST\n' + positions)
+        providers = self.run_client('providers', str(self.work/'sidecar.json'), str(self.work/'list'))[1]
+        self.assertIn('JPL HORIZONS (JWST), spacecraft service 127.0.0.1 (Spektr-R, Spektr-RG, JWST:2021-130A,', providers)
 
     def test_images_with_the_same_time(self):
         self.answer(reply(stamps=JD[:1]))
