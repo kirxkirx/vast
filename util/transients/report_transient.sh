@@ -756,8 +756,7 @@ if [ $SKIP_ALL_EXCLUSION_LISTS_FOR_THIS_TRANSIENT -eq 0 ] && [ -z "$THIS_IS_ARTI
  if [ -s "$EXCLUSION_LIST_FILE" ];then
   EXCLUSION_LIST_FILE_CUSTOM_SEARCH_RADIUS_ARCSEC=1800
   MATCH_OUTPUT=$(lib/put_two_sources_in_one_field "$RA_MEAN_HMS" "$DEC_MEAN_HMS" "$EXCLUSION_LIST_FILE" $EXCLUSION_LIST_FILE_CUSTOM_SEARCH_RADIUS_ARCSEC)
-  echo "$MATCH_OUTPUT" | grep -q "FOUND"
-  if [ $? -eq 0 ];then
+  if echo "$MATCH_OUTPUT" | grep -q "FOUND" ;then
    # I don't want this set for spacecraft as false IDs are very likely
    #if [ -z "$THIS_IS_VAST_TEST" ];then
    # SKIP_ALL_EXCLUSION_LISTS_FOR_THIS_TRANSIENT=1

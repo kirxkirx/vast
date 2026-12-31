@@ -141,9 +141,8 @@ check_candidate() {
   # shellcheck source=/dev/null
   source ./table.sh > table.html
  fi
- # The production block checks grep's exit code explicitly on a miss.
  # shellcheck source=/dev/null
- source ./match.sh || return 1
+ source ./match.sh
  echo "$STAR_IN_NEVEREXCLUDE_LIST_MESSAGE" > message.html
  test "$SKIP_ALL_EXCLUSION_LISTS_FOR_THIS_TRANSIENT" = 0
  if [ "$3" = match ];then
@@ -258,8 +257,9 @@ ROWS
 }
 # Prepare a reply in the format of spacecraft.py from UNMW. The arguments are the release,
 # the times of two images and the status of Spektr-RG at these times.
+# An optional sed expression changes the reply as it is written.
 service_reply() {
- cat > "service_$3" <<REPLY
+ sed -e "${6:-}" > "service_$3" <<REPLY
 {"version": 1, "release": "$1", "site": "TTU", "timescale": "UTC", "frame": "astrometric J2000", "epochs": [
  {"jd": $2, "targets": [
   {"name": "Spektr-R", "cospar": "2011-037A", "norad": 37755, "latest": "2026-12-20", "mode": "forecast",
@@ -354,15 +354,13 @@ PY
  # A damaged row never suppresses an unrelated target. A wrong station
  # or time invalidates the entire response and triggers the RG fallback.
  for bad in 's/"ra_deg": 123[.][0-9]*/"ra_deg": NaN/g' 's/"norad": 37755/"norad": 44432/g' ;do
-  service_reply r1 $PAIR warning_only warning_only
-  sed -i "$bad" service_2461402.57716
+  service_reply r1 $PAIR warning_only warning_only "$bad"
   run_job "$PAIR"
   positions_are "$SPEKTR_RG"
   requests_are 1 3 0
  done
  for bad in 's/"TTU"/"V36"/' 's/2461402.57716/2461402.57717/' 's/"UTC"/"TDB"/' ;do
-  service_reply r1 $PAIR warning_only warning_only
-  sed -i "$bad" service_2461402.57716
+  service_reply r1 $PAIR warning_only warning_only "$bad"
   run_job "$PAIR"
   positions_are "$PROJECT_PLUTO_RG"
   requests_are 1 3 1
@@ -408,8 +406,8 @@ PY
  rm state.json.projectpluto_failed
 
  # Ask nobody about a suspended orbit, even if the service is down later, until there is a newer release
- service_reply r2 $PAIR suspended suspended
- sed -i 's/"start": 2461380.5, "end": 2461410.5, "status": "suspended"/"start": 2461380.5, "end": 2461380.5, "status": "suspended"/' service_2461402.57716
+ service_reply r2 $PAIR suspended suspended \
+  's/"start": 2461380.5, "end": 2461410.5, "status": "suspended"/"start": 2461380.5, "end": 2461380.5, "status": "suspended"/'
  run_job "$PAIR"
  positions_are "$SPEKTR_R"
  requests_are 1 3 0
