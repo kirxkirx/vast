@@ -55,7 +55,7 @@ jobs:
     env:
       RUN_SYSTEM_TEST: ${{ (github.event_name == 'schedule' && github.repository == 'kirxkirx/vast') || (github.event_name == 'workflow_dispatch' && inputs.system_test) }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           persist-credentials: false
 
@@ -111,7 +111,7 @@ jobs:
           # lib/compile_sextractor.sh falls back to sextractor-2.19.5 when the current version
           # cannot be built; on this system that would be a regression. The current version
           # is the first source tree the script tries.
-          EXPECTED=$(grep '^LIBRARY_SOURCES=' lib/compile_sextractor.sh | sed 's|^LIBRARY_SOURCES="\$VAST_DIR/src/sextractor-\([0-9][0-9.]*\).*|\1|')
+          EXPECTED=$(grep '^LIBRARY_SOURCES=' lib/compile_sextractor.sh | sed 's|^LIBRARY_SOURCES="[$]VAST_DIR/src/sextractor-\([0-9][0-9.]*\).*|\1|')
           case "$EXPECTED" in
             [0-9]*) ;;
             *) echo "ERROR: cannot find the SExtractor version in lib/compile_sextractor.sh" ; exit 1 ;;
@@ -184,7 +184,7 @@ jobs:
         run: echo "key=vast-test-data-v1-$(grep -oE 'tau\.kirx\.net/vast_test_data/[^\" ]+' util/examples/test_vast.sh | sort -u | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
       - name: Restore the test data cache
         if: env.RUN_SYSTEM_TEST == 'true'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: ${{ runner.temp }}/vast_test_data_cache
           key: ${{ steps.testdatakey.outputs.key }}
@@ -232,7 +232,7 @@ jobs:
           cp -- *_terminal_output*.tmp test_artifacts/ 2>/dev/null || true
           cp vast_test_report.txt test_artifacts/ 2>/dev/null || true
       - name: Upload test artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: test-artifacts-centos5
           path: test_artifacts/

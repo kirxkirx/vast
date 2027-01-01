@@ -15,7 +15,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Get bash 3.2 (official Docker image, pinned by digest)
         run: |
           # bash 3.2.57 is the version of macOS /bin/bash. Docker Hub and the AWS and Google mirrors
@@ -36,6 +36,8 @@ jobs:
           fi
           # A wrapper running bash 3.2 in the container with the current directory mounted
           # at the same path, so it takes the same file names as a local bash binary
+          # The wrapper expands $PWD and $@ when it runs.
+          # shellcheck disable=SC2016
           printf '#!/bin/sh\nexec docker run --rm -v "$PWD":"$PWD" -w "$PWD" %s bash "$@"\n' "$BASH32_IMAGE" > "$RUNNER_TEMP/bash32"
           chmod +x "$RUNNER_TEMP/bash32"
           "$RUNNER_TEMP/bash32" --version
@@ -45,7 +47,7 @@ jobs:
   ubuntu2204build:
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Update apt-get
         run: sudo apt-get update
       - name: Fix
@@ -63,14 +65,14 @@ jobs:
       - name: Shellcheck VaST BASH scripts
         run: |
           for i in lib/*sh util/*sh util/transients/*sh util/examples/*sh; do
-            shellcheck --severity=error $i
+            shellcheck --severity=error "$i"
           done
 
   ubuntuLatestBuildAndTest:
     needs: ubuntu2204build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Update apt-get
         run: sudo apt-get update
       - name: Install gfortran
@@ -127,9 +129,9 @@ jobs:
           commit_message=$(git log --format=%B -n 1 ${{ github.event.after }})
           if [[ "${commit_message}" == *"notest"* ]]; then
             echo "Commit contains 'notest'. Skipping tests."
-            echo "SKIP=true" >> $GITHUB_ENV
+            echo "SKIP=true" >> "$GITHUB_ENV"
           else
-            echo "SKIP=false" >> $GITHUB_ENV
+            echo "SKIP=false" >> "$GITHUB_ENV"
           fi
       - name: Prepare for the test
         run: |
@@ -151,7 +153,7 @@ jobs:
         if: env.SKIP != 'true' && (github.repository == 'kirxkirx/vast' || github.event_name == 'workflow_dispatch')
       - name: Restore the test data cache
         id: testdatacache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: ${{ runner.temp }}/vast_test_data_cache
           key: ${{ steps.testdatakey.outputs.key }}
@@ -164,13 +166,13 @@ jobs:
           VAST_TEST_DATA_CACHE: ${{ runner.temp }}/vast_test_data_cache
         run: |
           util/examples/test_vast.sh 2>&1 | tee test_artifacts/test_vast_full_output.log
-          exit ${PIPESTATUS[0]}
+          exit "${PIPESTATUS[0]}"
         timeout-minutes: 300
         if: env.SKIP != 'true' && (github.repository == 'kirxkirx/vast' || github.event_name == 'workflow_dispatch')
       # Saved even if some tests failed (a failed test still downloaded its data); skipped
       # when the exact key was restored, as a cache entry cannot be overwritten.
       - name: Save the test data cache
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v5
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/vast_test_data_cache
@@ -186,7 +188,7 @@ jobs:
           cp vast_test_report.txt test_artifacts/ 2>/dev/null || true
         if: always() && env.SKIP != 'true' && (github.repository == 'kirxkirx/vast' || github.event_name == 'workflow_dispatch')
       - name: Upload test artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: test-artifacts
           path: test_artifacts/

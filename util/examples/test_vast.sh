@@ -485,6 +485,15 @@ END {
  return 0
 }
 
+# Keep upload errors separate from successful replies missing the redirect.
+# A pipeline ending in awk would otherwise hide curl's exit status.
+function auxiliary_web_upload() {
+ local REPLY
+ REPLY=$(curl --silent --show-error --fail --connect-timeout 10 --max-time 300 \
+  -F "submit=$1" -F "file=@$2" "$3") || return 1
+ printf '%s\n' "$REPLY" | awk -F 'url=' '/Refresh/ && NF > 1 {gsub(/"/,"",$2); sub(/>.*/,"",$2); print $2; exit}'
+}
+
 function test_https_connection() {
  #curl --max-time 10 --silent https://scan.sai.msu.ru/astrometry_engine/files/ | grep -q 'Parent Directory'
  curl --max-time 10 --silent https://scan.sai.msu.ru/lk/ | grep -q '../cgi-bin/lk/process_lightcurve.py'
@@ -2295,6 +2304,7 @@ for SEARCH_TEST in util/examples/test_catalog_index.sh \
                    util/examples/test_sextractor_catalog_tail.sh \
                    util/examples/test_photocurve_few_stars.sh \
                    util/examples/test_spacecraft.sh \
+                   util/examples/test_spacecraft_service.py \
                    util/examples/test_correct_qhy600_timestamps.py \
                    util/experimental/test_spacecraft_trails.py \
                    util/experimental/test_ttu_measurements.py \
@@ -2304,6 +2314,12 @@ for SEARCH_TEST in util/examples/test_catalog_index.sh \
                    util/examples/test_sip_header_only.py \
                    util/examples/test_forced_photometry_window.py ;do
  case "$SEARCH_TEST" in
+  *test_spacecraft_service.py)
+   if ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1 ;then
+    echo "$SEARCH_TEST: SKIPPED (requires Python 3.9+)" >> vast_test_report.txt
+    continue
+   fi
+   ;;
   *test_ttu_measurements.py|*test_spacecraft_trails.py)
    if ! python3 -c 'import sys, numpy, scipy, astropy; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1 ;then
     echo "$SEARCH_TEST: SKIPPED (requires Python 3.10+, NumPy, SciPy and Astropy)" >> vast_test_report.txt
@@ -35407,12 +35423,10 @@ if [ ! -s ../vast_test_lightcurves/IOMC_4011000047.fits ];then
  TEST_PASSED=0
  FAILED_TEST_CODES="$FAILED_TEST_CODES AUXWEB_OMC2ASCII_TEST_DATA_DOWNLOAD_FAILED"
 else
- RESULTSURL=`curl --silent -F submit="Convert" -F file=@"../vast_test_lightcurves/IOMC_4011000047.fits" 'http://scan.sai.msu.ru/cgi-bin/omc_converter/process_omc.py' | grep 'Refresh' | awk -F 'url=' '{print $2}' | sed 's:"::g' | awk -F '>' '{print $1}'`
- if [ $? -ne 0 ];then
+ if ! RESULTSURL=$(auxiliary_web_upload Convert "../vast_test_lightcurves/IOMC_4011000047.fits" 'http://scan.sai.msu.ru/cgi-bin/omc_converter/process_omc.py') ;then
   TEST_PASSED=0
   FAILED_TEST_CODES="$FAILED_TEST_CODES AUXWEB_OMC2ASCII_001"
- fi
- if [ -z "$RESULTSURL" ];then
+ elif [ -z "$RESULTSURL" ];then
   TEST_PASSED=0
   FAILED_TEST_CODES="$FAILED_TEST_CODES AUXWEB_OMC2ASCII_002"
  else
@@ -35437,12 +35451,10 @@ if [ ! -s ../vast_test_lightcurves/IOMC_2677000065.fits ];then
  TEST_PASSED=0
  FAILED_TEST_CODES="$FAILED_TEST_CODES AUXWEB_OMC2ASCII2_TEST_DATA_DOWNLOAD_FAILED"
 else
- RESULTSURL=`curl --silent -F submit="Convert" -F file=@"../vast_test_lightcurves/IOMC_2677000065.fits" 'http://scan.sai.msu.ru/cgi-bin/omc_converter/process_omc.py' | grep 'Refresh' | awk -F 'url=' '{print $2}' | sed 's:"::g' | awk -F '>' '{print $1}'`
- if [ $? -ne 0 ];then
+ if ! RESULTSURL=$(auxiliary_web_upload Convert "../vast_test_lightcurves/IOMC_2677000065.fits" 'http://scan.sai.msu.ru/cgi-bin/omc_converter/process_omc.py') ;then
   TEST_PASSED=0
   FAILED_TEST_CODES="$FAILED_TEST_CODES AUXWEB_OMC2ASCII2_001"
- fi
- if [ -z "$RESULTSURL" ];then
+ elif [ -z "$RESULTSURL" ];then
   TEST_PASSED=0
   FAILED_TEST_CODES="$FAILED_TEST_CODES AUXWEB_OMC2ASCII2_002"
  else
@@ -35480,12 +35492,10 @@ if [ ! -s ../vast_test_lightcurves/1SWASP_J013623.20+480028.4.fits ];then
  TEST_PASSED=0
  FAILED_TEST_CODES="$FAILED_TEST_CODES AUXWEB_SWASP_TEST_DATA_DOWNLOAD_FAILED"
 else
- RESULTSURL=`curl --silent -F submit="Convert" -F file=@"../vast_test_lightcurves/1SWASP_J013623.20+480028.4.fits" 'http://scan.sai.msu.ru/cgi-bin/swasp_converter/process_swasp.py' | grep 'Refresh' | awk -F 'url=' '{print $2}' | sed 's:"::g' | awk -F '>' '{print $1}'`
- if [ $? -ne 0 ];then
+ if ! RESULTSURL=$(auxiliary_web_upload Convert "../vast_test_lightcurves/1SWASP_J013623.20+480028.4.fits" 'http://scan.sai.msu.ru/cgi-bin/swasp_converter/process_swasp.py') ;then
   TEST_PASSED=0
   FAILED_TEST_CODES="$FAILED_TEST_CODES AUXWEB_SWASP_001"
- fi
- if [ -z "$RESULTSURL" ];then
+ elif [ -z "$RESULTSURL" ];then
   TEST_PASSED=0
   FAILED_TEST_CODES="$FAILED_TEST_CODES AUXWEB_SWASP_002"
  else
@@ -35510,8 +35520,7 @@ if [ ! -s ../vast_test_lightcurves/nsv14523hjd.dat ];then
  TEST_PASSED=0
  FAILED_TEST_CODES="$FAILED_TEST_CODES AUXWEB_WWWU_TEST_DATA_DOWNLOAD_FAILED"
 else
- RESULTSURL=`curl --silent -F submit="Classify" -F file=@"../vast_test_lightcurves/nsv14523hjd.dat" 'http://scan.sai.msu.ru/cgi-bin/wwwupsilon/process_lightcurve.py' | grep 'Refresh' | awk -F 'url=' '{print $2}' | sed 's:"::g' | awk -F '>' '{print $1}'`
- if [ $? -ne 0 ];then
+ if ! RESULTSURL=$(auxiliary_web_upload Classify "../vast_test_lightcurves/nsv14523hjd.dat" 'http://scan.sai.msu.ru/cgi-bin/wwwupsilon/process_lightcurve.py') ;then
   TEST_PASSED=0
   FAILED_TEST_CODES="$FAILED_TEST_CODES AUXWEB_WWWU_001"
  elif [ -z "$RESULTSURL" ];then

@@ -36,7 +36,7 @@ jobs:
     runs-on: ubuntu-latest
     container: alpine:latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v5
     - name: Install build dependencies
       run: |
         apk add --no-cache bash gcc g++ gfortran make musl-dev libx11-dev libpng-dev git curl file
@@ -55,7 +55,7 @@ jobs:
     runs-on: ubuntu-latest
     container: debian:bookworm
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v5
     - name: Install build dependencies
       run: |
         apt-get update
@@ -74,7 +74,7 @@ jobs:
     runs-on: ubuntu-latest
     container: fedora:latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v5
     - name: Install build dependencies
       run: |
         dnf install -y gcc gcc-gfortran gcc-c++ bc iputils curl file libX11-devel libpng-devel make git
@@ -93,7 +93,7 @@ jobs:
     runs-on: ubuntu-latest
     container: almalinux:9
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v5
     - name: Install build dependencies
       run: |
         dnf install -y --allowerasing gcc gcc-gfortran gcc-c++ make libX11-devel libpng-devel iputils curl file bc git
@@ -111,7 +111,7 @@ jobs:
     runs-on: ubuntu-latest
     container: opensuse/tumbleweed
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v5
     - name: Install build dependencies
       run: |
         zypper --non-interactive install gcc gcc-fortran gcc-c++ make libX11-devel libpng16-devel iputils curl file bc git gawk findutils
@@ -129,7 +129,7 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v5
     - name: Install build dependencies
       run: |
         pacman -Syu --noconfirm gcc gcc-fortran libquadmath make libx11 libpng iputils curl file bc git
